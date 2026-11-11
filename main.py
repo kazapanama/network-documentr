@@ -20,7 +20,10 @@ from docx.oxml import OxmlElement
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from audit import run_audit, report_text, summary_text, short_summary, SEV_LABEL
+import json
+
+from audit import (run_audit, report_text, summary_text, short_summary, SEV_LABEL,
+                   effective_off, category_overrides, smb_info, smb_canon_iface)
 
 # ── Colours ───────────────────────────────────────────────────────────────────
 C_DARK_BLUE   = "1A2B4A"
@@ -645,10 +648,85 @@ def parse_fortinet(text: str) -> dict:
     return result
 
 
+def parse_smb(text: str, gen: int = 0) -> dict:
+    """Cisco Small Business (SG/SF 200–550, CBS): конфіг зводиться до IOS-подібного вигляду
+    й розбирається parse_showrun(). gen: 1 — прошивка 1.x (типовий режим порту trunk),
+    2 — 2.x і новіші (типовий режим access), 0 — невідомо."""
+    out, vlan_ids, vlan_names, explicit = [], [], {}, set()
+    in_vdb, cur = False, None
+    for raw in text.splitlines():
+        s = raw.strip()
+        low = s.lower()
+        if in_vdb:                                   # vlan database … exit
+            if low == "exit":
+                in_vdb = False
+            else:
+                m = re.match(r"^vlan ([\d,\-]+)(?:\s+name\s+(\S+))?", low)
+                if m:
+                    for part in m.group(1).split(","):
+                        lo, _, hi = part.partition("-")
+                        if lo.isdigit() and (not hi or hi.isdigit()) and int(hi or lo) - int(lo) <= 1000:
+                            vlan_ids += [str(i) for i in range(int(lo), int(hi or lo) + 1)]
+                    if m.group(2) and "," not in m.group(1) and "-" not in m.group(1):
+                        vlan_names[m.group(1)] = s.split()[-1]
+            continue
+        if low == "vlan database":
+            in_vdb = True
+            continue
+        if low.startswith("interface ") and raw[:1] not in (" ", "\t") and len(s.split()) > 1:
+            cur = smb_canon_iface(s.split(None, 1)[1])
+            out.append("interface " + cur)
+            continue
+        if cur and raw[:1] in (" ", "\t"):
+            if cur.startswith("Vlan") and low.startswith("name "):
+                vlan_names[cur[4:]] = s[5:].strip()
+                continue
+            if low.startswith("switchport mode "):
+                explicit.add(cur)
+            m = re.match(r"^port security(?: (max|mode|forward|discard-shutdown|discard)\b)?\s*(\S+)?", low)
+            if m:
+                if m.group(1) == "max" and m.group(2):
+                    out.append(f" switchport port-security maximum {m.group(2)}")
+                elif m.group(1) != "mode":
+                    out.append(" switchport port-security")
+                    if m.group(1):
+                        out.append(f" switchport port-security violation {m.group(1)}")
+                continue
+            out.append(" " + s)
+            continue
+        cur = None
+        out.append(raw)
+
+    for vid in dict.fromkeys(vlan_ids):              # оголошені VLAN — як IOS-блоки 'vlan N / name X'
+        out += ["!", f"vlan {vid}"] + ([f" name {vlan_names[vid]}"] if vlan_names.get(vid) else [])
+    result = parse_showrun("\n".join(out) + "\n")
+
+    for iface in result["interfaces"]:
+        if iface["iface_class"] != "physical" and iface["row_kind"] != "po":
+            continue
+        if iface["name"] not in explicit and not iface["ip_address"] and iface["mode"] != "routed":
+            if iface["trunk_vlans"] or iface["native_vlan"] or (gen == 1 and not iface["access_vlan"]):
+                iface["mode"] = "trunk"
+            elif gen or iface["access_vlan"]:
+                iface["mode"] = "access"
+            else:
+                iface["mode"] = ""
+        if gen == 2 and iface["mode"] == "trunk" and not iface["trunk_vlans"]:
+            iface["trunk_vlans"] = "all"             # 2.x: транк без списку несе всі VLAN
+
+    used_ids, trunk_all = _collect_used_vlans(result["interfaces"])
+    for vlan in result["vlans"]:
+        vlan["used"] = trunk_all or vlan["id"] in used_ids
+    return result
+
+
 def parse_config(text: str) -> dict:
-    """Vendor-aware dispatcher: Cisco IOS або FortiOS/FortiSwitchOS."""
+    """Vendor-aware dispatcher: FortiOS/FortiSwitchOS, Cisco Small Business або Cisco IOS."""
     if detect_vendor(text) == "fortinet":
         return parse_fortinet(text)
+    info = smb_info(text)
+    if info:
+        return parse_smb(text, info["gen"])
     return parse_showrun(text)
 
 
@@ -658,7 +736,8 @@ def parse_version_inventory(text: str) -> dict:
     serial = ""
 
     # Priority 1: show inventory — first PID line (chassis / main unit)
-    m = re.search(r"^PID:\s*(\S+)\s*,.*SN:\s*(\S+)", text, re.MULTILINE)
+    #   IOS: 'PID: WS-C2960X-48TS-L , VID: V05 , SN: FOC…' · Small Business: 'PID: SG250-26-K9  VID: V02  SN: PSZ…'
+    m = re.search(r"^PID:\s*(\S+?)\s*,?\s.*SN:\s*(\S+)", text, re.MULTILINE)
     if m:
         model = m.group(1)
         serial = m.group(2)
@@ -1210,7 +1289,12 @@ def build_audit_docx(report, parsed: dict, user_inputs: dict, output_path: str):
     r.font.size = Pt(11)
     r.font.color.rgb = RGB_DARK_TEXT
     _set_run_font(r)
-    for note in report.skipped:
+    notes = list(report.skipped)
+    if report.hidden:
+        notes.append("Вимкнені категорії (у звіт не потрапили): " + ", ".join(report.hidden) + ".")
+    if report.web_note and any(f.web for f in report.findings):
+        notes.append(report.web_note)
+    for note in notes:
         np_ = doc.add_paragraph()
         np_.paragraph_format.space_after = Pt(4)
         nr = np_.add_run(note)
@@ -1262,7 +1346,11 @@ def build_audit_docx(report, parsed: dict, user_inputs: dict, output_path: str):
         _write_runs(cells[1], [(f.title, True, 10, RGB_DARK_TEXT, "Calibri"),
                                ("\n" + f.why, False, 9, RGB_MUTED, "Calibri")])
         _write_cell(cells[2], "\n".join(f.where) or "—", color=RGB_DARK_TEXT, font_size=9)
-        _write_runs(cells[3], [(f.fix or "—", False, 8, RGB_DARK_TEXT, "Consolas")])
+        fix_runs = [(f.fix or "—", False, 8, RGB_DARK_TEXT, "Consolas")]
+        if f.web:
+            fix_runs += [("\nУ вебінтерфейсі:", True, 8, RGB_MUTED, "Calibri"),
+                         ("\n" + f.web, False, 8, RGB_DARK_TEXT, "Calibri")]
+        _write_runs(cells[3], fix_runs)
 
     doc.save(output_path)
 
@@ -1285,6 +1373,31 @@ def _asset(name: str) -> str:
     base = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, 'assets', name)
 
+def _prefs_path() -> Path:
+    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
+    return Path(base) / "network-documentr" / "audit.json"
+
+
+def load_audit_prefs(path=None) -> dict:
+    """Збережений вибір категорій аудиту: {hostname: {категорія: увімкнено?}}."""
+    try:
+        with open(path or _prefs_path(), encoding="utf-8") as fh:
+            data = json.load(fh).get("categories", {})
+        return {h: {c: bool(v) for c, v in ov.items()} for h, ov in data.items() if isinstance(ov, dict)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def save_audit_prefs(prefs: dict, path=None):
+    path = Path(path or _prefs_path())
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"categories": prefs}, fh, ensure_ascii=False, indent=1)
+    except OSError:
+        pass  # не критично — вибір просто не запам'ятається
+
+
 # Dark theme palette (matches reference style)
 _G_BG      = "#282828"
 _G_IN      = "#1e1e1e"
@@ -1298,6 +1411,7 @@ _G_STATUS  = "#94a3b8"
 _G_GREEN   = "#22c55e"
 _G_GREENH  = "#4ade80"
 _G_GREENBG = "#0f2a1a"
+_G_OFF     = "#7d8796"   # приглушений текст: вимкнена категорія, лічильники, примітки
 
 
 class App(_BASE):
@@ -1314,6 +1428,8 @@ class App(_BASE):
 
         self._paths: list = []
         self._config_entries: list = []
+        self._audit_prefs = load_audit_prefs()
+        self._audit_win = None
         self._status = tk.StringVar(
             value="Оберіть файл конфігурації та заповніть поля.")
 
@@ -1416,6 +1532,12 @@ class App(_BASE):
             arrowcolor=_G_LBL, lightcolor=_G_BTN, darkcolor=_G_BTN)
         s.configure("Summary.TLabel",
             background=_G_BG, foreground=_G_FG, font=("Arial", 11, "bold"))
+        s.configure("CatHead.TLabel",
+            background=_G_BG, foreground=_G_OFF, font=("Segoe UI", 8, "bold"))
+        s.configure("CatCount.TLabel",
+            background=_G_BG, foreground=_G_OFF, font=("Consolas", 10))
+        s.configure("CatNote.TLabel",
+            background=_G_BG, foreground=_G_OFF, font=("Segoe UI", 8))
 
         s.configure("Blue.TButton",
             background="#0078d4", foreground="#ffffff",
@@ -1488,12 +1610,10 @@ class App(_BASE):
             self._dynamic_widgets.append(w)
             row += 1
 
-            status_text = format_load_status(entry["parsed"])
-            if entry.get("audit"):
-                status_text += "  ·  " + short_summary(entry["audit"])
-            w = ttk.Label(f, text=status_text, style="Status.TLabel")
+            w = ttk.Label(f, text=self._entry_status(entry), style="Status.TLabel")
             w.grid(row=row, column=0, columnspan=3, sticky="w", padx=10, pady=(0, 6))
             self._dynamic_widgets.append(w)
+            entry["status_w"] = w
             row += 1
 
             w = ttk.Label(f, text="Модель / Вендор:")
@@ -1514,6 +1634,26 @@ class App(_BASE):
 
         self.update_idletasks()
         self.geometry(f"560x{self.winfo_reqheight()}")
+
+    def _entry_status(self, entry) -> str:
+        text = format_load_status(entry["parsed"])
+        if entry.get("audit"):
+            text += "  ·  " + short_summary(AuditWindow._view(entry))
+        return text
+
+    def set_category(self, entry, cat: str, on: bool):
+        """Увімкнути/вимкнути категорію аудиту для пристрою й запам'ятати вибір."""
+        (entry["cats_off"].discard if on else entry["cats_off"].add)(cat)
+        host = AuditWindow._hostname(entry)
+        overrides = category_overrides(entry["audit"], entry["cats_off"])
+        if overrides:
+            self._audit_prefs[host] = overrides
+        else:
+            self._audit_prefs.pop(host, None)
+        save_audit_prefs(self._audit_prefs)
+        w = entry.get("status_w")
+        if w is not None and w.winfo_exists():
+            w.configure(text=self._entry_status(entry))
 
     def _remove_entry(self, index: int):
         self._config_entries.pop(index)
@@ -1563,6 +1703,8 @@ class App(_BASE):
                 "model":  tk.StringVar(value=det["model"]),
                 "serial": tk.StringVar(value=det["serial"]),
                 "audit":  rep,
+                "cats_off": effective_off(
+                    rep, self._audit_prefs.get(parsed.get("hostname") or Path(p).stem)),
             }
             for p, parsed, det, rep in zip(paths, parsed_list, detected_list, audit_list)
         ]
@@ -1581,7 +1723,9 @@ class App(_BASE):
     def _audit(self):
         if not self._config_entries:
             return
-        AuditWindow(self, self._config_entries)
+        if self._audit_win is not None and self._audit_win.winfo_exists():
+            self._audit_win.destroy()   # конфіги могли змінитися — показуємо актуальне
+        self._audit_win = AuditWindow(self, self._config_entries)
 
     def _generate(self):
         if not self._config_entries:
@@ -1668,20 +1812,22 @@ _SEV_TAG = {  # tag: (foreground, background)
 
 
 class AuditWindow(tk.Toplevel):
-    """Вікно аудиту: вкладка на кожен завантажений конфіг, знахідки за рівнем."""
+    """Вікно аудиту: вкладка на кожен завантажений конфіг; ліворуч — категорії перевірок
+    (галочками вибирається, що для цього пристрою перевіряти), праворуч — знахідки."""
 
     def __init__(self, app, entries: list):
         super().__init__(app)
         self.title("Аудит — що недолаштовано")
         self.configure(bg=_G_BG)
-        self.geometry("820x680")
-        self.minsize(560, 360)
+        self.geometry("1000x700")
+        self.minsize(680, 380)
         try:
             self.iconbitmap(_asset("app_icon.ico"))
         except Exception:
             pass
+        self._app = app
         self._entries = entries
-        self._texts = []
+        self._panes = []
 
         outer = ttk.Frame(self, padding="12 10 12 10")
         outer.pack(fill="both", expand=True)
@@ -1711,17 +1857,51 @@ class AuditWindow(tk.Toplevel):
     def _hostname(e) -> str:
         return e["parsed"].get("hostname") or Path(e["path"]).stem
 
+    @staticmethod
+    def _view(e):
+        """Звіт без категорій, вимкнених для цього пристрою."""
+        return e["audit"].filtered(e["cats_off"])
+
     def _tab_title(self, e) -> str:
-        n = len(e["audit"].findings)
+        n = len(self._view(e).findings)
         return f"{self._hostname(e)}  ({n})" if n else f"{self._hostname(e)}  ✓"
 
     def _build_report(self, parent, e):
         rep = e["audit"]
-        ttk.Label(parent, text=f"{self._hostname(e)}  ·  {rep.vendor}  ·  {summary_text(rep)}",
+        pane = {"e": e, "summary": tk.StringVar(), "vars": {}, "boxes": {}, "tab": len(self._panes)}
+        ttk.Label(parent, textvariable=pane["summary"],
                   style="Summary.TLabel").pack(anchor="w", pady=(0, 8))
+        body = ttk.Frame(parent)
+        body.pack(fill="both", expand=True)
 
-        wrap = tk.Frame(parent, bg=_G_BORDER)
-        wrap.pack(fill="both", expand=True)
+        cats = rep.categories()
+        if cats:
+            side = ttk.Frame(body)
+            side.pack(side="left", fill="y", padx=(0, 14))
+            ttk.Label(side, text="ПЕРЕВІРЯТИ", style="CatHead.TLabel").pack(anchor="w", pady=(2, 4))
+            for cat, label, n in cats:
+                row = ttk.Frame(side)
+                row.pack(fill="x")
+                var = tk.BooleanVar(value=cat not in e["cats_off"])
+                # класичний tk.Checkbutton: на Windows малює галочку ✓ (ttk/clam — хрестик)
+                cb = tk.Checkbutton(row, text=label, variable=var, cursor="hand2", anchor="w",
+                                    bg=_G_BG, fg=_G_FG if var.get() else _G_OFF, selectcolor=_G_IN,
+                                    activebackground=_G_BG, activeforeground="#ffffff",
+                                    bd=0, highlightthickness=0, font=("Segoe UI", 10),
+                                    command=lambda p=pane, c=cat: self._toggle(p, c))
+                cb.pack(side="left")
+                ttk.Label(row, text=str(n), style="CatCount.TLabel").pack(side="right", padx=(14, 0))
+                pane["vars"][cat] = var
+                pane["boxes"][cat] = cb
+            note = "Вибір запам'ятовується для цього пристрою."
+            if "portsec" in rep.default_off and "portsec" in pane["vars"]:
+                note = ("Port-security типово вимкнено: на цьому пристрої його немає "
+                        "на жодному порту.\n\n" + note)
+            ttk.Label(side, text=note, style="CatNote.TLabel", wraplength=200,
+                      justify="left").pack(anchor="w", pady=(12, 0))
+
+        wrap = tk.Frame(body, bg=_G_BORDER)
+        wrap.pack(side="left", fill="both", expand=True)
         txt = tk.Text(wrap, wrap="word", bg=_G_IN, fg=_G_FG, relief="flat", borderwidth=0,
                       padx=14, pady=10, font=("Segoe UI", 10), insertbackground=_G_FG,
                       selectbackground="#264f78", cursor="arrow", highlightthickness=0)
@@ -1738,14 +1918,29 @@ class AuditWindow(tk.Toplevel):
         txt.tag_configure("where", foreground=_G_FG, font=("Consolas", 10))
         txt.tag_configure("code", font=("Consolas", 10), foreground="#9fe8ff", background="#151a20",
                           lmargin1=30, lmargin2=30, spacing1=0, spacing3=0)
+        txt.tag_configure("web", foreground="#b7e4c7", lmargin1=30, lmargin2=44)
         txt.tag_configure("note", foreground="#fbbf24", font=("Segoe UI", 9, "italic"), spacing3=8)
+        txt.tag_configure("webnote", foreground="#8fbfa3", font=("Segoe UI", 9, "italic"), spacing3=8)
         txt.tag_configure("ok", foreground=_G_GREEN, font=("Segoe UI", 12, "bold"))
         txt.tag_configure("gap", font=("Segoe UI", 5))
+        pane["txt"] = txt
+        self._panes.append(pane)
+        self._render(pane)
 
+    def _render(self, pane):
+        """Перемалювати знахідки з урахуванням вимкнених категорій."""
+        e, txt = pane["e"], pane["txt"]
+        rep = self._view(e)
+        pane["summary"].set(f"{self._hostname(e)}  ·  {rep.vendor}  ·  {summary_text(rep)}")
+        txt.configure(state="normal")
+        txt.delete("1.0", "end")
         for note in rep.skipped:
             txt.insert("end", "! " + note + "\n", "note")
+        if rep.web_note and any(f.web for f in rep.findings):
+            txt.insert("end", rep.web_note + "\n", "webnote")
         if not rep.findings:
-            txt.insert("end", "✓ Недолаштованого не знайдено.\n", "ok")
+            txt.insert("end", "✓ У ввімкнених категоріях недолаштованого не знайдено.\n" if rep.hidden
+                       else "✓ Недолаштованого не знайдено.\n", "ok")
         for f in rep.findings:
             txt.insert("end", f" {SEV_LABEL[f.sev]} ", "sev_" + f.sev)
             txt.insert("end", "  " + f.title + "\n", "title")
@@ -1756,9 +1951,19 @@ class AuditWindow(tk.Toplevel):
             if f.fix:
                 txt.insert("end", "Як виправити:\n", "lbl")
                 txt.insert("end", f.fix + "\n", "code")
+            if f.web:
+                txt.insert("end", "У вебінтерфейсі:\n", "lbl")
+                txt.insert("end", f.web + "\n", "web")
             txt.insert("end", "\n", "gap")
         txt.configure(state="disabled")
-        self._texts.append(txt)
+        if self._nb is not None:
+            self._nb.tab(pane["tab"], text=self._tab_title(e))
+
+    def _toggle(self, pane, cat: str):
+        on = pane["vars"][cat].get()
+        self._app.set_category(pane["e"], cat, on)
+        pane["boxes"][cat].configure(fg=_G_FG if on else _G_OFF)
+        self._render(pane)
 
     def _current(self):
         if self._nb is None:
@@ -1768,15 +1973,15 @@ class AuditWindow(tk.Toplevel):
     def _copy(self):
         e = self._current()
         self.clipboard_clear()
-        self.clipboard_append(report_text(e["audit"], self._hostname(e)))
+        self.clipboard_append(report_text(self._view(e), self._hostname(e)))
 
     @staticmethod
     def _write(e, path: str):
         if path.lower().endswith(".txt"):
             with open(path, "w", encoding="utf-8") as fh:
-                fh.write(report_text(e["audit"], AuditWindow._hostname(e)))
+                fh.write(report_text(AuditWindow._view(e), AuditWindow._hostname(e)))
         else:
-            build_audit_docx(e["audit"], e["parsed"],
+            build_audit_docx(AuditWindow._view(e), e["parsed"],
                              {"model": e["model"].get().strip(), "serial": e["serial"].get().strip()}, path)
 
     def _save(self):

@@ -1,0 +1,86 @@
+config-file-header
+SW-OFFICE-2
+v2.5.5.47 / RTESLA2.5.5_930_364_286
+CLI v1.0
+file SSD indicator encrypted
+@
+ssd-control-start
+ssd config
+ssd file passphrase control unrestricted
+no ssd file integrity control
+ssd-control-end cb0a3fdb1f3a1af4e4430033719968c0
+!
+!
+unit-type-control-start
+unit-type unit 1 network gi uplink none
+unit-type-control-end
+!
+vlan database
+vlan 10,20,77,99
+exit
+voice vlan oui-table add 0001e3 Siemens_AG_phone________
+voice vlan oui-table add 00036b Cisco_phone_____________
+hostname SW-OFFICE-2
+line console
+exec-timeout 0
+exit
+line ssh
+exec-timeout 30
+exit
+username cisco password encrypted 0f4d0db3668dd58cabb9eb409657eaa8f2a6c6a2 privilege 15
+ip ssh server
+ip telnet server
+snmp-server server
+snmp-server community public ro view Default
+clock timezone " " +2
+!
+interface vlan 1
+ ip address 192.168.1.254 255.255.255.0
+ no ip address dhcp
+!
+interface vlan 10
+ name USERS
+!
+interface vlan 20
+ name VOICE
+!
+interface vlan 77
+ name OLD-PROJECT
+!
+interface vlan 99
+ name MGMT
+!
+interface GigabitEthernet1
+ description Accounting PC
+ switchport access vlan 10
+!
+interface GigabitEthernet2
+ description Reception PC
+ switchport access vlan 10
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet3
+ switchport access vlan 10
+ port security max 2
+ port security mode max-addresses
+!
+interface GigabitEthernet4
+ description Printer
+ switchport access vlan 30
+ port security max 1
+ port security mode max-addresses
+ port security discard trap 60
+!
+interface GigabitEthernet5
+ description Guest socket
+!
+interface GigabitEthernet23
+ description AP-Floor2
+ switchport mode trunk
+!
+interface GigabitEthernet24
+ description Uplink to CORE
+ switchport mode trunk
+ switchport trunk allowed vlan 10,20,99
+!
+exit

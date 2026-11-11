@@ -6,6 +6,7 @@ import textwrap
 from audit import (
     run_audit, report_text, summary_text, short_summary, compress_ports,
     range_cmds, cisco_blocks, forti_tree, fedits, plural,
+    CATEGORIES, CAT_LABEL, CODE_CAT, WEB_HINTS, effective_off, category_overrides,
 )
 from main import parse_config, read_file_safe
 
@@ -399,7 +400,7 @@ class TestCiscoMessy:
             "stp-pvst", "port-empty", "port-dtp", "access-vlan1", "access-no-bpduguard",
             "access-no-portfast", "trunk-all-vlans", "trunk-native1", "trunk-dtp", "portsec-not-enabled",
             "no-description", "vlan-undefined", "vlan-unused", "svi-vlan1", "no-dhcp-snooping",
-            "no-errdisable-recovery", "no-default-gateway",
+            "no-errdisable-recovery", "no-default-gateway", "access-no-portsec",
         }
         assert expected <= self.rep.codes(), expected - self.rep.codes()
 
@@ -462,7 +463,7 @@ class TestCiscoMessy:
 
 
 class TestCiscoClean:
-    rep = audit(CISCO_CLEAN)
+    rep = audit(CISCO_CLEAN).filtered()     # типовий набір категорій
 
     def test_no_findings(self):
         assert self.rep.findings == [], [f.code for f in self.rep.findings]
@@ -627,7 +628,135 @@ class TestAuditDocx:
         from main import build_audit_docx
         parsed = parse_config(CISCO_CLEAN)
         out = tmp_path / "b.docx"
-        build_audit_docx(run_audit(CISCO_CLEAN, parsed), parsed, {}, str(out))
+        build_audit_docx(run_audit(CISCO_CLEAN, parsed).filtered(), parsed, {}, str(out))
         doc = Document(str(out))
         assert "Недолаштованого не знайдено." in [p.text for p in doc.paragraphs]
         assert len(doc.tables) == 2   # шапка + інфо, без таблиці знахідок
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Категорії: що перевіряти на конкретному пристрої
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestCategories:
+    rep = audit(CISCO_MESSY)
+
+    def test_every_code_has_known_category(self):
+        for text in (CISCO_MESSY, CISCO_CLEAN, FGT_MESSY, FSW, read_file_safe("examples/cisco-sg350.txt")):
+            for f in audit(text).findings:
+                assert CODE_CAT.get(f.code) == f.cat and f.cat in CAT_LABEL, f.code
+
+    def test_web_hints_only_for_known_codes(self):
+        for platform, hints in WEB_HINTS.items():
+            assert set(hints) <= set(CODE_CAT), (platform, set(hints) - set(CODE_CAT))
+
+    def test_categories_listed_in_fixed_order_with_counts(self):
+        cats = self.rep.categories()
+        order = [c for c, _l in CATEGORIES]
+        assert [c for c, _l, _n in cats] == sorted((c for c, _l, _n in cats), key=order.index)
+        assert sum(n for _c, _l, n in cats) == len(self.rep.findings)
+        assert dict((c, n) for c, _l, n in cats)["snmp"] == 3
+
+    def test_filtered_drops_category_and_names_it(self):
+        view = self.rep.filtered({"snmp", "descr"})
+        assert not {"snmp-default-community", "snmp-rw", "snmp-no-acl", "no-description"} & view.codes()
+        assert "vty-telnet" in view.codes()
+        assert view.hidden == ["SNMP", "Описи портів"]
+        assert len(self.rep.findings) - len(view.findings) == 4      # вихідний звіт не змінюється
+        assert "Вимкнені категорії (у звіт не потрапили): SNMP, Описи портів" in report_text(view, "Switch")
+
+    def test_filtered_empty_set_keeps_everything(self):
+        assert len(self.rep.filtered(set()).findings) == len(self.rep.findings)
+        assert self.rep.filtered(set()).hidden == []
+
+    def test_summary_follows_filter(self):
+        assert short_summary(audit(CISCO_CLEAN).filtered()) == "Аудит: OK"
+        assert short_summary(audit(CISCO_CLEAN).filtered(set())) == "Аудит: 1 важл."
+
+
+class TestPortSecurity:
+    def test_flagged_where_switch_uses_it(self):
+        rep = audit(CISCO_MESSY)                       # Gi0/1 має параметри port-security
+        assert "portsec" not in rep.default_off
+        assert rep.get("access-no-portsec").where == ["Gi0/2, Gi0/5"]
+        assert "switchport port-security maximum <N>" in rep.get("access-no-portsec").fix
+        assert "access-no-portsec" in rep.filtered().codes()
+
+    def test_off_by_default_where_unused(self):
+        rep = audit(CISCO_CLEAN)
+        assert rep.default_off == {"portsec"}
+        assert rep.get("access-no-portsec").where == ["Gi1/0/1"]     # вимкнений Gi1/0/2 не рахується
+        assert rep.filtered().findings == []
+        assert rep.filtered().hidden == ["Port-security"]
+
+    def test_enabled_port_not_flagged(self):
+        text = CISCO_CLEAN.replace(" description PC\n", " description PC\n switchport port-security\n")
+        rep = audit(text)
+        assert "access-no-portsec" not in rep.codes() and "portsec-not-enabled" not in rep.codes()
+
+    def test_overrides_roundtrip(self):
+        rep = audit(CISCO_CLEAN)
+        assert effective_off(rep) == {"portsec"}
+        assert effective_off(rep, {"portsec": True, "descr": False}) == {"descr"}
+        assert category_overrides(rep, {"descr"}) == {"portsec": True, "descr": False}
+        assert category_overrides(rep, {"portsec"}) == {}
+
+    def test_prefs_file_roundtrip(self, tmp_path):
+        from main import load_audit_prefs, save_audit_prefs
+        path = tmp_path / "sub" / "audit.json"
+        assert load_audit_prefs(path) == {}
+        save_audit_prefs({"SW-1": {"portsec": True, "descr": False}}, path)
+        assert load_audit_prefs(path) == {"SW-1": {"portsec": True, "descr": False}}
+        path.write_text("not json", encoding="utf-8")
+        assert load_audit_prefs(path) == {}
+
+
+class TestVlanRanges:
+    BASE = ("Building configuration...\nhostname X\n{vlans}interface GigabitEthernet0/1\n description a\n"
+            " switchport mode access\n switchport access vlan 14\n spanning-tree portfast\n!\nend\n")
+
+    def test_range_declaration_counts_as_defined(self):
+        rep = audit(self.BASE.format(vlans="vlan 10-19,100\n!\nvlan 30\n name SRV\n!\n"))
+        assert "vlan-undefined" not in rep.codes()
+
+    def test_only_range_declared(self):
+        rep = audit(self.BASE.format(vlans="vlan 2-5\n!\n"))
+        assert rep.get("vlan-undefined").where == ["VLAN 14: Gi0/1"]
+
+    def test_system_vlans_not_reported_unused(self):
+        rep = audit(self.BASE.format(vlans="vlan 14\n!\nvlan 1002\n tb-vlan1 1\n!\nvlan 1003\n tb-vlan1 1\n!\n"))
+        assert "vlan-unused" not in rep.codes()
+
+
+class TestWebHints:
+    def test_ios_has_none(self):
+        rep = audit(CISCO_MESSY)
+        assert all(f.web == "" for f in rep.findings) and rep.web_note == ""
+        assert "У вебінтерфейсі" not in report_text(rep, "Switch")
+
+    def test_fortigate(self):
+        rep = audit(FGT_MESSY)
+        assert rep.get("admin-on-wan").web.startswith("Network → Interfaces")
+        assert rep.get("admin-no-trusthost").web.startswith("System → Administrators")
+        assert "лише CLI" in rep.get("weak-crypto").web
+        assert all(f.web for f in rep.findings), [f.code for f in rep.findings if not f.web]
+        assert "FortiOS" in rep.web_note
+
+    def test_fortiswitch_uses_own_paths(self):
+        rep = audit(FSW)
+        assert rep.get("sw-stp-off").web.startswith("Switch → Interface → Physical")
+        assert rep.get("no-description").web.startswith("Switch → Port → Physical")
+
+    def test_docx_fix_cell_has_web_path(self, tmp_path):
+        from docx import Document
+        from main import build_audit_docx
+        parsed = parse_config(FGT_MESSY)
+        rep = run_audit(FGT_MESSY, parsed).filtered({"policy"})
+        out = tmp_path / "w.docx"
+        build_audit_docx(rep, parsed, {}, str(out))
+        doc = Document(str(out))
+        cell = doc.tables[-1].cell(1, 3).text
+        assert "У вебінтерфейсі:" in cell and "Network → Interfaces" in cell
+        body = "\n".join(p.text for p in doc.paragraphs)
+        assert "Вимкнені категорії (у звіт не потрапили): Політики фаєрвола." in body
+        assert "FortiOS" in body

@@ -10,10 +10,51 @@ run_audit(text, parsed) → AuditReport зі списком Finding: рівен�
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2}
 SEV_LABEL = {"high": "КРИТИЧНО", "medium": "ВАЖЛИВО", "low": "ПОРАДА"}
+
+# Категорії перевірок — саме їх користувач вмикає/вимикає для конкретного пристрою.
+CATEGORIES = [
+    ("passwords", "Паролі й облікові записи"),
+    ("mgmt",      "Доступ до керування"),
+    ("snmp",      "SNMP"),
+    ("time",      "Час і журнали"),
+    ("system",    "Службове"),
+    ("stp",       "Spanning-tree"),
+    ("portsec",   "Port-security"),
+    ("dhcp",      "DHCP snooping"),
+    ("unused",    "Невикористані порти"),
+    ("dtp",       "DTP (режим порту)"),
+    ("vlan",      "VLAN і транки"),
+    ("descr",     "Описи портів"),
+    ("policy",    "Політики фаєрвола"),
+]
+CAT_LABEL = dict(CATEGORIES)
+
+_CAT_CODES = {
+    "passwords": "enable-password no-enable-secret user-password password-encryption default-user "
+                 "no-password-complexity admin-default-name admin-no-2fa no-password-policy",
+    "mgmt":      "vty-telnet vty-transport-default vty-login-local-no-users vty-no-acl vty-no-timeout "
+                 "vty-shared-password ssh-v1 con-no-timeout http-server telnet-enabled ssh-disabled "
+                 "mgmt-no-acl session-no-timeout admin-cleartext admin-on-wan admin-no-trusthost "
+                 "admin-timeout weak-crypto weak-tls",
+    "snmp":      "snmp-default-community snmp-rw snmp-no-acl snmp-any-host",
+    "time":      "no-ntp no-syslog no-timestamps no-timezone no-remote-log",
+    "system":    "no-banner default-hostname domain-lookup no-default-gateway",
+    "stp":       "stp-pvst stp-disabled stp-classic access-no-bpduguard access-no-portfast "
+                 "no-errdisable-recovery port-stp-off sw-stp-off",
+    "portsec":   "portsec-not-enabled access-no-portsec",
+    "dhcp":      "no-dhcp-snooping",
+    "unused":    "port-empty l3-port-idle",
+    "dtp":       "port-dtp trunk-dtp",
+    "vlan":      "access-vlan1 trunk-all-vlans trunk-native1 vlan-undefined vlan-unused svi-vlan1 "
+                 "sw-allowed-all sw-native1",
+    "descr":     "no-description iface-no-description",
+    "policy":    "policy-any-any policy-no-log",
+}
+CODE_CAT = {code: cat for cat, codes in _CAT_CODES.items() for code in codes.split()}
 
 
 @dataclass
@@ -24,6 +65,8 @@ class Finding:
     why: str            # чим це загрожує
     where: list = field(default_factory=list)
     fix: str = ""       # команди для виправлення
+    web: str = ""       # де це виправити у вебінтерфейсі (якщо в платформи він є)
+    cat: str = ""       # категорія з CATEGORIES (проставляє run_audit)
 
 
 @dataclass
@@ -31,6 +74,10 @@ class AuditReport:
     vendor: str
     findings: list = field(default_factory=list)
     skipped: list = field(default_factory=list)
+    platform: str = ""       # ios | smb | fortigate | fortiswitch
+    web_note: str = ""       # загальна примітка про вебінтерфейс платформи
+    default_off: set = field(default_factory=set)   # категорії, вимкнені типово для цього конфігу
+    hidden: list = field(default_factory=list)      # назви вимкнених категорій (після filtered())
 
     def counts(self) -> dict:
         c = {"high": 0, "medium": 0, "low": 0}
@@ -43,6 +90,34 @@ class AuditReport:
 
     def get(self, code: str):
         return next((f for f in self.findings if f.code == code), None)
+
+    def categories(self) -> list:
+        """[(cat, назва, кількість знахідок)] — лише категорії, де щось знайдено."""
+        n = {}
+        for f in self.findings:
+            n[f.cat] = n.get(f.cat, 0) + 1
+        return [(c, label, n[c]) for c, label in CATEGORIES if c in n]
+
+    def filtered(self, off=None) -> "AuditReport":
+        """Копія звіту без знахідок із вимкнених категорій (off=None → типовий набір)."""
+        off = set(self.default_off if off is None else off)
+        return replace(
+            self,
+            findings=[f for f in self.findings if f.cat not in off],
+            hidden=[label for c, label, _n in self.categories() if c in off])
+
+
+def effective_off(rep: AuditReport, overrides: dict = None) -> set:
+    """Вимкнені категорії: типові для звіту + збережений вибір {cat: увімкнено?}."""
+    off = set(rep.default_off)
+    for cat, on in (overrides or {}).items():
+        (off.discard if on else off.add)(cat)
+    return off
+
+
+def category_overrides(rep: AuditReport, off: set) -> dict:
+    """Зворотне до effective_off: лише те, чим вибір відрізняється від типового для звіту."""
+    return {c: c not in off for c, _label in CATEGORIES if (c in off) != (c in rep.default_off)}
 
 
 def plural(n: int, one: str, few: str, many: str) -> str:
@@ -210,7 +285,7 @@ def _expand_vlans(spec: str) -> tuple:
 
 
 def audit_cisco(text: str, parsed: dict) -> AuditReport:
-    rep = AuditReport(vendor="Cisco IOS")
+    rep = AuditReport(vendor="Cisco IOS", platform="ios")
     F = rep.findings
     add = lambda *a, **k: F.append(Finding(*a, **k))
 
@@ -394,7 +469,8 @@ def audit_cisco(text: str, parsed: dict) -> AuditReport:
     pf_default = has(r"spanning-tree portfast (edge )?default")
     bg_default = has(r"spanning-tree portfast (edge )?bpduguard default")
     empty, l3_idle, dtp, acc_vlan1, acc_nopf, acc_nobg, no_desc = [], [], [], [], [], [], []
-    tr_all, tr_native1, tr_dtp, portsec_off = [], [], [], []
+    tr_all, tr_native1, tr_dtp, portsec_off, acc_noportsec = [], [], [], [], []
+    portsec_used = any(c.startswith("switchport port-security") for _n, ch in ifaces for c in ch)
     access_ports = 0
     bpduguard_used = bg_default
     refs = {}  # vlan → [порти], окрім native
@@ -445,6 +521,8 @@ def audit_cisco(text: str, parsed: dict) -> AuditReport:
                 acc_nopf.append(name)
             if "spanning-tree bpduguard enable" not in ch and not (bg_default and (pf or pf_default)):
                 acc_nobg.append(name)
+            if phys and not any(c.startswith("switchport port-security") for c in ch):
+                acc_noportsec.append(name)
             for v in (acc, voice):
                 if v:
                     refs.setdefault(v, []).append(name)
@@ -503,6 +581,17 @@ def audit_cisco(text: str, parsed: dict) -> AuditReport:
         add("medium", "portsec-not-enabled", "Port-security налаштовано, але не ввімкнено",
             "Параметри maximum/violation/mac-address без рядка switchport port-security не діють.",
             [compress_ports(portsec_off)], range_cmds(portsec_off, ["switchport port-security"]))
+    if acc_noportsec:
+        add("medium", "access-no-portsec", "Access-порти без port-security",
+            "Кількість MAC-адрес на порту не обмежена: можна підключити свій комутатор чи точку доступу "
+            "або переповнити таблицю MAC (flooding).",
+            [compress_ports(acc_noportsec)],
+            range_cmds(acc_noportsec, ["switchport port-security maximum <N>",
+                                       "switchport port-security violation <shutdown|restrict>",
+                                       "switchport port-security"]))
+    if not portsec_used:
+        # на цьому комутаторі port-security не використовують — не нав'язуємо, доки не ввімкнуть категорію
+        rep.default_off.add("portsec")
     if no_desc:
         add("low", "no-description", "Активні порти без опису",
             "Без description незрозуміло, що підключено, — і в документації ці рядки будуть порожні.",
@@ -510,18 +599,26 @@ def audit_cisco(text: str, parsed: dict) -> AuditReport:
 
     # ── VLAN ──────────────────────────────────────────────────────────────────
     vlans = (parsed or {}).get("vlans", [])
-    if vlans:
-        defined = {v["id"] for v in vlans}
+    defined = {v["id"] for v in vlans}
+    all_defined = False
+    for h, _ch in blocks:                       # 'vlan 10-19,100' — оголошення списком/діапазоном
+        m = re.match(r"^vlan ([\d,\- ]+)$", h)
+        if m:
+            ids, wide = _expand_vlans(m.group(1))
+            defined |= ids
+            all_defined = all_defined or wide
+    if defined:
         for name, ch in ifaces:
             if name.startswith("Vlan") and "shutdown" not in ch and any(c.startswith("ip address") for c in ch):
                 refs.setdefault(name[4:], []).append(name)
-        missing = sorted((v for v in refs if v != "1" and v not in defined), key=int)
+        missing = [] if all_defined else sorted((v for v in refs if v != "1" and v not in defined), key=int)
         if missing:
             add("medium", "vlan-undefined", "Порти посилаються на VLAN, яких немає в базі",
                 "Порт у неіснуючому VLAN не передає трафік (на access-порту — порт неактивний).",
                 [f"VLAN {v}: {compress_ports(refs[v])}" for v in missing],
                 "\n".join(f"vlan {v}\n name <НАЗВА>" for v in missing))
-        unused = [v for v in vlans if not v.get("used") and v["id"] != "1"]
+        # 1002–1005 — службові VLAN (FDDI/Token Ring), їх неможливо видалити
+        unused = [v for v in vlans if not v.get("used") and v["id"] not in ("1", "1002", "1003", "1004", "1005")]
         if unused:
             add("low", "vlan-unused", "VLAN оголошені, але не призначені жодному порту",
                 "Мертві VLAN засмічують конфіг і документацію — або прибрати, або дописати порти.",
@@ -677,7 +774,8 @@ def _fix_iface(names: list, body: str) -> str:
 def audit_fortinet(text: str, parsed: dict) -> AuditReport:
     root = forti_tree(text)
     is_switch = bool(fsections(root, "switch physical-port") or fsections(root, "switch interface"))
-    rep = AuditReport(vendor="FortiSwitch" if is_switch else "FortiGate")
+    rep = AuditReport(vendor="FortiSwitch" if is_switch else "FortiGate",
+                      platform="fortiswitch" if is_switch else "fortigate")
     F = rep.findings
     add = lambda *a, **k: F.append(Finding(*a, **k))
     skipped = []
@@ -909,6 +1007,546 @@ def _all_configs(root: dict) -> list:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
+#  CISCO SMALL BUSINESS (SG/SF 200·300·500, 250·350·550, CBS) — свічі з вебінтерфейсом
+# ═════════════════════════════════════════════════════════════════════════════
+#
+#  Відмінності від IOS, на яких тримається цей розділ:
+#   • show running-config починається з 'config-file-header' і рядка версії 'v2.5.5.47 / …';
+#   • у конфіг потрапляють лише НЕтипові налаштування: порт без змін не показується зовсім,
+#     вимкнені типово сервіси (telnet, ssh) видно лише коли їх увімкнули, а ввімкнені типово
+#     (http, https) — лише коли вимкнули ('no ip http server');
+#   • підрежими (vlan database, line …, management access-list …) не мають відступів і
+#     закінчуються словом exit; блоки interface — з відступом, до '!';
+#   • типовий режим порту: прошивка 1.x — trunk, 2.x і новіші — access;
+#   • DTP немає; port-security — 'port security …'; час — SNTP.
+
+_SMB_IFACE = [
+    (r"gigabitethernet|gi|ge", "GigabitEthernet"),
+    (r"fastethernet|fa|fe", "FastEthernet"),
+    (r"tengigabitethernet|te|xg", "TenGigabitEthernet"),
+    (r"fortygigabitethernet|fo", "FortyGigabitEthernet"),
+    (r"port-channel|po", "Port-channel"),
+    (r"vlan", "Vlan"),
+    (r"loopback", "Loopback"),
+]
+_SMB_SHORT = [("GigabitEthernet", "gi"), ("FastEthernet", "fa"), ("TenGigabitEthernet", "te"),
+              ("FortyGigabitEthernet", "fo"), ("Port-channel", "po")]
+_SMB_SUBMODE = re.compile(r"^(vlan database|line \S+|management access-list \S+|(ip|ipv6|mac) access-list .+|"
+                          r"class-map .+|policy-map .+|key chain .+|spanning-tree mst configuration|"
+                          r"ip dhcp pool .+)$", re.I)
+
+
+def smb_info(text: str):
+    """None, якщо це не Cisco Small Business; інакше {'fw': '2.5.5.47', 'gen': 1 | 2 | 0, 'header': bool}.
+    gen 1 — серії 200/300/500 (прошивка 1.x), gen 2 — 250/350/550/CBS (2.x, 3.x), 0 — невідомо."""
+    header = bool(re.search(r"^config-file-header\s*$", text, re.M))
+    if not header and not re.search(
+            r"^(ssd-control-start|unit-type-control-start|vlan database|voice vlan oui-table .*|"
+            r"interface vlan \d+)\s*$", text, re.M):
+        return None
+    fw, gen = "", 0
+    m = re.search(r"^v(\d+)((?:\.\d+)+)\s*/", text, re.M)
+    if m:
+        fw = m.group(1) + m.group(2)
+        gen = 1 if m.group(1) == "1" else 2
+    elif re.search(r"^interface (gigabitethernet|fastethernet)\d", text, re.M):
+        gen = 1
+    elif re.search(r"^interface (GigabitEthernet|TenGigabitEthernet|FastEthernet)\d", text, re.M):
+        gen = 2
+    return {"fw": fw, "gen": gen, "header": header}
+
+
+def smb_canon_iface(raw: str) -> str:
+    """'gigabitethernet1' / 'gi1' → 'GigabitEthernet1', 'vlan 10' → 'Vlan10', 'Port-Channel 1' → 'Port-channel1'."""
+    m = re.match(r"^([A-Za-z-]+?)\s*(\d.*)$", raw.strip())
+    if not m:
+        return raw.strip()
+    for rx, canon in _SMB_IFACE:
+        if re.fullmatch(rx, m.group(1), re.I):
+            return canon + m.group(2).replace(" ", "")
+    return raw.strip()
+
+
+def smb_blocks(text: str) -> list:
+    """Верхньорівневі команди конфігу Small Business як (header, [дочірні рядки]).
+    Блок interface — рядки з відступом до '!'; підрежим (vlan database, line …) — усе до 'exit'."""
+    blocks = []
+    cur, sub, delim = None, False, None
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        s = line.strip()
+        if delim is not None:
+            if delim in line:
+                delim = None
+            continue
+        if not s or s == "!":
+            if not sub:
+                cur = None
+            continue
+        if cur is not None:
+            if s == "exit":
+                cur = None
+                continue
+            if sub or line[0] in " \t":
+                cur[1].append(s)
+                continue
+            cur = None
+        if s == "exit":
+            continue
+        blocks.append((s, []))
+        if s.lower().startswith("interface "):
+            cur, sub = blocks[-1], False
+        elif _SMB_SUBMODE.match(s):
+            cur, sub = blocks[-1], True
+        m = re.match(r"^banner\s+\S+\s+(\^C|\S)(.*)$", s)
+        if m and m.group(1) not in m.group(2):
+            delim = m.group(1)
+    return blocks
+
+
+def _smb_short(name: str) -> str:
+    for long, short in _SMB_SHORT:
+        if name.startswith(long):
+            return short + name[len(long):]
+    return name
+
+
+def smb_ports(names: list) -> str:
+    """['GigabitEthernet1', 'GigabitEthernet2', 'GigabitEthernet9'] → 'gi1-2, gi9'"""
+    out = []
+    for pre, lo, hi in _port_groups([_smb_short(n) for n in names]):
+        out.append(pre if lo is None else f"{pre}{lo}" if lo == hi else f"{pre}{lo}-{hi}")
+    return ", ".join(out)
+
+
+def smb_range_cmds(names: list, body: list) -> str:
+    """Small Business: 'interface range gi1-6,gi9' + тіло."""
+    spec = smb_ports(names).replace(", ", ",")
+    head = ("interface range " if "," in spec or re.search(r"\d-\d+$", spec) else "interface ") + spec
+    return "\n".join([head] + [" " + b for b in body])
+
+
+def audit_smb(text: str, parsed: dict, info: dict) -> AuditReport:
+    gen = info["gen"]
+    rep = AuditReport(vendor="Cisco Small Business", platform="smb")
+    F = rep.findings
+    add = lambda *a, **k: F.append(Finding(*a, **k))
+
+    blocks = smb_blocks(text)
+    glob = [h for h, _ in blocks]
+
+    def has(rx):
+        return any(re.match(rx, g) for g in glob)
+
+    rep.vendor += f" {info['fw']}" if info["fw"] else ""
+    rep.web_note = {
+        1: "Вебінтерфейс серій 200/300/500. Після змін натисніть Save (блимає вгорі) і скопіюйте "
+           "Running → Startup, інакше вони зникнуть після перезавантаження.",
+        2: "Вебінтерфейс серій 250/350/550/CBS. Якщо пункту меню не видно — перемкніть Display Mode "
+           "на Advanced (угорі праворуч). Після змін натисніть Save (блимає вгорі), інакше вони "
+           "зникнуть після перезавантаження.",
+    }.get(gen, "Шляхи у вебінтерфейсі — для Cisco Small Business; на нових прошивках частину розділів "
+               "видно лише з Display Mode: Advanced. Після змін натисніть Save (блимає вгорі).")
+    rep.skipped.append("На цій платформі порт із типовими налаштуваннями в конфіг не потрапляє — "
+                       "перевірено лише порти, які в ньому є.")
+    full = info["header"]
+    if not full:
+        rep.skipped.append("Немає заголовка config-file-header — схоже на фрагмент конфігурації; глобальні "
+                           "перевірки (сервіси, SNMP, час, syslog…) пропущено, перевірено лише інтерфейси.")
+
+    ifaces = [(smb_canon_iface(h.split(None, 1)[1]), ch) for h, ch in blocks
+              if h.lower().startswith("interface ") and len(h.split()) > 1]
+
+    # ── Глобальні налаштування ───────────────────────────────────────────────
+    if full:
+        ssh_on = has(r"ip ssh server$")
+        if has(r"ip telnet server$"):
+            add("high", "telnet-enabled", "Ввімкнено Telnet-сервер",
+                "Логін, пароль і вся сесія керування йдуть мережею відкритим текстом.",
+                ["ip telnet server"], "no ip telnet server" + ("" if ssh_on else "\nip ssh server"))
+        if not has(r"no ip http server$"):
+            add("medium", "http-server", "Вебінтерфейс доступний по HTTP",
+                "Пароль адміністратора й сесія вебінтерфейсу йдуть мережею без шифрування.",
+                [], "ip http secure-server\nno ip http server\n! далі заходити на https://<IP>")
+        if not ssh_on:
+            add("low", "ssh-disabled", "SSH-сервер не ввімкнено",
+                "Командний рядок доступний лише через консольний кабель — зняти конфіг чи виконати "
+                "команди віддалено нічим.",
+                [], "ip ssh server")
+        if not has(r"management access-class \S+"):
+            add("medium", "mgmt-no-acl", "Доступ до керування не обмежено (management access-class)",
+                "Відкрити вебінтерфейс чи SSH комутатора може будь-хто, хто має з ним IP-зв'язність.",
+                [], "management access-list MGMT-ONLY\n permit ip-source <МЕРЕЖА_АДМІНІВ> mask <МАСКА>\n exit\n"
+                    "management access-class MGMT-ONLY\n"
+                    "! спершу переконайтеся, що ваша адреса в дозволеній мережі — інакше втратите доступ")
+
+        no_timeout = [h for h, ch in blocks if h.lower().startswith("line ")
+                      and any(re.match(r"^exec-timeout 0( 0)?$", c) for c in ch)]
+        if has(r"ip http timeout-policy 0\b"):
+            no_timeout.append("ip http timeout-policy 0")
+        if no_timeout:
+            remote = any(not h.lower().startswith("line console") for h in no_timeout)
+            add("medium" if remote else "low", "session-no-timeout", "Сесії керування без таймауту",
+                "Забута сесія (вкладка з вебінтерфейсом, SSH, консоль) лишається відкритою вічно.",
+                no_timeout, "\n".join(f"{h}\n exec-timeout 10\n exit" if h.lower().startswith("line ")
+                                      else "ip http timeout-policy 600" for h in no_timeout))
+
+        if has(r"username cisco\s"):
+            add("low", "default-user", "Використовується стандартний логін cisco",
+                "Перебір паролів завжди починають із заводського імені користувача.",
+                ["username cisco"], "username <ЛОГІН> password <ПАРОЛЬ> privilege 15\n"
+                                    "! зайдіть під новим користувачем, потім:\nno username cisco")
+        if has(r"no passwords complexity enable"):
+            add("low", "no-password-complexity", "Перевірку складності паролів вимкнено",
+                "Адміністратори можуть ставити короткі й прості паролі.",
+                ["no passwords complexity enable"], "passwords complexity enable")
+
+        # SNMP: [encrypted] snmp-server community <назва> [ro|rw|su] [IP] [view …]
+        default_comm, rw_comm, noacl_comm = [], [], []
+        for g in glob:
+            m = re.match(r"^(encrypted )?snmp-server community (\S+)(.*)$", g)
+            if not m:
+                continue
+            enc, name, rest = m.group(1), m.group(2), m.group(3).split()
+            label = "(зашифрована)" if enc else name
+            if not enc and name.lower() in ("public", "private", "cisco", "community"):
+                default_comm.append(name)
+            if rest and rest[0].lower() in ("rw", "su"):
+                rw_comm.append(label)
+            if rest and rest[0].lower() in ("ro", "rw", "su"):
+                rest = rest[1:]
+            if not rest or not re.match(r"^[\da-fA-F:.]+$", rest[0]):
+                noacl_comm.append(label)
+        if default_comm:
+            add("high", "snmp-default-community", "SNMP-community зі стандартною назвою",
+                "public/private перебирають сканери першими — з неї читається вся конфігурація інтерфейсів і ARP.",
+                default_comm, "\n".join(f"no snmp-server community {c}" for c in default_comm) +
+                "\nsnmp-server community <ДОВГА_ВИПАДКОВА> ro <IP_МОНІТОРИНГУ> view Default")
+        if rw_comm:
+            add("high", "snmp-rw", "SNMP-community з правом запису (rw/su)",
+                "Через SNMP із правом запису можна змінити конфігурацію комутатора.",
+                rw_comm, "no snmp-server community <НАЗВА>\n"
+                         "snmp-server community <НАЗВА> ro <IP_МОНІТОРИНГУ> view Default")
+        if noacl_comm:
+            add("medium", "snmp-no-acl", "SNMP-community без обмеження за адресою",
+                "Опитувати пристрій може будь-яка адреса, що знає community.",
+                noacl_comm, "no snmp-server community <НАЗВА>\n"
+                            "snmp-server community <НАЗВА> ro <IP_МОНІТОРИНГУ> view Default")
+
+        if not has(r"sntp server \S+"):
+            add("medium", "no-ntp", "Не задано сервер часу (SNTP)",
+                "Годинник скидається після перезавантаження — час у логах не збігається з іншими пристроями. "
+                "Заводські SNTP-сервери — інтернет-адреси, у закритій мережі вони недосяжні.",
+                [], "clock source sntp\nsntp unicast client enable\nsntp server <IP_NTP> poll")
+        if not has(r"logging host \S+"):
+            add("medium", "no-syslog", "Логи не відправляються на syslog-сервер",
+                "Після перезавантаження чи переповнення буфера історія подій зникає.",
+                [], "logging host <IP_SYSLOG>")
+        if not has(r"clock timezone"):
+            add("low", "no-timezone", "Не задано часовий пояс",
+                "Час у логах — у UTC, що плутає при розборі інцидентів.",
+                [], "clock timezone EET +2\nclock summer-time EEST recurring eu")
+        if not has(r"banner (motd|login|exec)"):
+            add("low", "no-banner", "Немає банера попередження",
+                "Юридичне попередження про несанкціонований доступ відсутнє.",
+                [], "banner login #\nНесанкціонований доступ заборонено.\n#")
+        hostname = next((g.split(None, 1)[1] for g in glob if g.startswith("hostname ") and len(g.split()) > 1), "")
+        if not hostname or re.match(r"^switch[0-9a-fA-F]{6}$", hostname) or hostname.lower() == "switch":
+            add("low", "default-hostname", "Стандартне ім'я пристрою",
+                "У логах, моніторингу й документації пристрій не відрізнити від інших.",
+                [hostname or "(не задано)"], "hostname <ІМ'Я>")
+
+        svi_static = any(n.startswith("Vlan") and any(re.match(r"^ip address \d", c) for c in ch) for n, ch in ifaces)
+        if svi_static and not has(r"ip default-gateway \S+") and not has(r"ip route 0\.0\.0\.0"):
+            add("medium", "no-default-gateway", "Не задано шлюз за замовчуванням",
+                "Керувати комутатором можна лише з його власної підмережі.",
+                [], "ip default-gateway <IP_ШЛЮЗУ>")
+
+        if has(r"no spanning-tree$"):
+            add("medium", "stp-disabled", "Spanning-tree вимкнено на всьому комутаторі",
+                "Петля кабелем покладе мережу широкомовним штормом — зупинити її нічим.",
+                ["no spanning-tree"], "spanning-tree")
+        if has(r"spanning-tree mode stp$"):
+            add("low", "stp-classic", "Spanning-tree у класичному режимі STP",
+                "Збіжність після обриву займає 30–50 секунд; RSTP — 1–2 секунди.",
+                ["spanning-tree mode stp"], "spanning-tree mode rstp")
+
+    # ── Інтерфейси ───────────────────────────────────────────────────────────
+    acc_vlan1, acc_nobg, acc_noportsec, portsec_off, no_desc = [], [], [], [], []
+    tr_all, tr_native1, stp_off = [], [], []
+    portsec_used = bpduguard_used = False
+    trunk_everything = False
+    refs = {}
+
+    for name, ch in ifaces:
+        phys = name.startswith(_PHYS)
+        po = name.startswith("Port-channel")
+        if not (phys or po):
+            continue
+        ps = [c for c in ch if c.startswith("port security")]
+        ps_on = any(re.match(r"^port security( (forward|discard|discard-shutdown)\b.*)?$", c) for c in ps)
+        portsec_used = portsec_used or bool(ps)
+        if "spanning-tree bpduguard enable" in ch:
+            bpduguard_used = True
+        if "shutdown" in ch:
+            continue
+        member = any(c.startswith("channel-group") for c in ch)
+        routed = "no switchport" in ch or any(c.startswith("ip address") for c in ch)
+        mode = next((c.split()[2] for c in ch if c.startswith("switchport mode ") and len(c.split()) > 2), "")
+        acc = next((c.split()[-1] for c in ch if c.startswith("switchport access vlan")), "")
+        native = next((c.split()[-1] for c in ch if c.startswith("switchport trunk native vlan")), "")
+        allowed = [re.sub(r"^switchport trunk allowed vlan\s*(add\s+)?", "", c)
+                   for c in ch if c.startswith("switchport trunk allowed vlan")]
+        if not mode:
+            # типовий режим: 1.x — trunk лише з VLAN 1 (фактично access у VLAN 1), 2.x+ — access
+            if allowed or native:
+                mode = "trunk"
+            elif gen == 1 and not acc:
+                mode = "trunk1"
+            elif gen or acc:
+                mode = "access"
+
+        if not any(c.startswith("description") for c in ch):
+            no_desc.append(name)
+        if ps and not ps_on:
+            portsec_off.append(name)
+        if "spanning-tree disable" in ch:
+            stp_off.append(name)
+        if member or routed:
+            continue
+
+        if mode in ("access", "trunk1"):
+            if not acc:
+                acc_vlan1.append(name)
+            else:
+                refs.setdefault(acc, []).append(name)
+            if "spanning-tree bpduguard enable" not in ch:
+                acc_nobg.append(name)
+            if phys and not ps:
+                acc_noportsec.append(name)
+        elif mode == "trunk":
+            if gen == 2 and (not allowed or "all" in allowed):
+                tr_all.append(name)
+                trunk_everything = True
+            if not native or native == "1":
+                tr_native1.append(name)
+            elif native:
+                refs.setdefault(native, []).append(name)
+            for spec in allowed:
+                if spec.split()[0] in ("except", "remove"):
+                    trunk_everything = True
+                    continue
+                ids, wide = _expand_vlans(spec)
+                trunk_everything = trunk_everything or wide
+                for v in ids:
+                    refs.setdefault(v, []).append(name)
+        for c in ch:                                    # general/customer: теж посилання на VLAN
+            m = re.match(r"^switchport (?:general allowed vlan add|general pvid|customer vlan) ([\d,\-]+)", c)
+            if m:
+                for v in _expand_vlans(m.group(1))[0]:
+                    refs.setdefault(v, []).append(name)
+
+    if acc_vlan1:
+        add("medium", "access-vlan1", "Порти користувачів у VLAN 1",
+            "VLAN 1 — VLAN за замовчуванням і службових протоколів; користувачі в ньому змішуються з керуванням.",
+            [smb_ports(acc_vlan1)], smb_range_cmds(acc_vlan1, ["switchport mode access", "switchport access vlan <VLAN>"]))
+    if acc_nobg:
+        add("medium", "access-no-bpduguard", "Access-порти без BPDU Guard",
+            "Принесений комутатор чи петля кабелем можуть перебудувати spanning-tree і покласти сегмент.",
+            [smb_ports(acc_nobg)], smb_range_cmds(acc_nobg, ["spanning-tree bpduguard enable"]))
+    if stp_off:
+        add("medium", "port-stp-off", "На портах вимкнено STP",
+            "Петля кабелем на такому порту покладе мережу широкомовним штормом.",
+            [smb_ports(stp_off)], smb_range_cmds(stp_off, ["no spanning-tree disable"]))
+    if tr_all:
+        add("medium", "trunk-all-vlans", "Транки пропускають усі VLAN",
+            "Без switchport trunk allowed vlan на сусіда летять усі VLAN, включно з тими, яких там бути не повинно.",
+            [smb_ports(tr_all)], smb_range_cmds(tr_all, ["switchport trunk allowed vlan <СПИСОК>"]))
+    if tr_native1:
+        add("low", "trunk-native1", "Native VLAN транку — VLAN 1",
+            "Нетегований трафік змішується з VLAN 1; класичний вектор VLAN hopping через подвійне тегування.",
+            [smb_ports(tr_native1)], smb_range_cmds(tr_native1, ["switchport trunk native vlan <НЕВИКОРИСТАНИЙ_VLAN>"]))
+    if portsec_off:
+        add("medium", "portsec-not-enabled", "Port-security налаштовано, але не ввімкнено",
+            "Параметри max/mode без самого рядка port security не діють.",
+            [smb_ports(portsec_off)], smb_range_cmds(portsec_off, ["port security"]))
+    if acc_noportsec:
+        add("medium", "access-no-portsec", "Access-порти без port-security",
+            "Кількість MAC-адрес на порту не обмежена: можна підключити свій комутатор чи точку доступу "
+            "або переповнити таблицю MAC (flooding).",
+            [smb_ports(acc_noportsec)],
+            smb_range_cmds(acc_noportsec, ["port security mode max-addresses", "port security max <N>",
+                                           "port security <discard|discard-shutdown>"]))
+    if not portsec_used:
+        rep.default_off.add("portsec")
+    if no_desc:
+        add("low", "no-description", "Порти без опису",
+            "Без description незрозуміло, що підключено, — і в документації ці рядки будуть порожні.",
+            [smb_ports(no_desc)], smb_range_cmds(no_desc[:1], ["description <ЩО ПІДКЛЮЧЕНО>"]))
+
+    # ── VLAN ──────────────────────────────────────────────────────────────────
+    vdb = [c for h, ch in blocks if h.lower() == "vlan database" for c in ch]
+    if vdb:
+        defined, wide = set(), False
+        for c in vdb:
+            m = re.match(r"^vlan ([\d,\-]+)", c)
+            if m:
+                ids, w = _expand_vlans(m.group(1))
+                defined |= ids
+                wide = wide or w
+        names = {n[4:]: next((c[5:].strip() for c in ch if c.startswith("name ")), "")
+                 for n, ch in ifaces if n.startswith("Vlan")}
+        for n, ch in ifaces:
+            if n.startswith("Vlan") and "shutdown" not in ch and any(re.match(r"^ip address \d", c) for c in ch):
+                refs.setdefault(n[4:], []).append(n)
+        for g in glob:
+            m = re.match(r"^voice vlan id (\d+)", g)
+            if m:
+                refs.setdefault(m.group(1), [])
+        missing = [] if wide else sorted((v for v in refs if v != "1" and v not in defined and refs[v]), key=int)
+        if missing:
+            add("medium", "vlan-undefined", "Порти посилаються на VLAN, яких немає в базі",
+                "Порт у неіснуючому VLAN не передає трафік.",
+                [f"VLAN {v}: {smb_ports(refs[v])}" for v in missing],
+                "vlan database\n vlan " + ",".join(missing) + "\n exit")
+        unused = [] if trunk_everything else sorted((v for v in defined if v != "1" and v not in refs), key=int)
+        if unused:
+            add("low", "vlan-unused", "VLAN оголошені, але не призначені жодному порту",
+                "Мертві VLAN засмічують конфіг і документацію — або прибрати, або дописати порти.",
+                [", ".join(v + (f" ({names[v]})" if names.get(v) else "") for v in unused)],
+                "vlan database\n no vlan " + ",".join(unused) + "\n exit")
+    for n, ch in ifaces:
+        if n == "Vlan1" and "shutdown" not in ch and any(re.match(r"^ip address \d", c) for c in ch):
+            add("low", "svi-vlan1", "Адреса керування у VLAN 1",
+                "Керування в VLAN за замовчуванням ділить домен із будь-яким нетегованим трафіком.",
+                ["interface vlan 1"], "interface vlan <MGMT>\n ip address <IP> <MASK>\n"
+                                      "! після перевірки доступу за новою адресою:\ninterface vlan 1\n no ip address")
+
+    if full and bpduguard_used and not has(r"errdisable recovery cause (stp-bpdu-guard|all)"):
+        add("low", "no-errdisable-recovery", "BPDU Guard без автовідновлення порту",
+            "Порт, що спіймав BPDU, лишається вимкненим, поки його не підніме адміністратор.",
+            [], "errdisable recovery cause stp-bpdu-guard\nerrdisable recovery interval 300")
+    return rep
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+#  Де це у вебінтерфейсі
+# ═════════════════════════════════════════════════════════════════════════════
+#
+#  Значення — шлях у меню (назви пунктів як на пристрої). Кортеж — (серії 200/300/500,
+#  серії 250/350/550/CBS), коли шлях у старому й новому вебінтерфейсі різний.
+#  Catalyst (IOS/IOS-XE) сюди не входить: там виправляють у CLI.
+
+_NO_GUI = "У вебінтерфейсі цього параметра немає — лише CLI (консоль >_ угорі праворуч)."
+_SMB_IPV4 = "IP Configuration → IPv4 Management and Interfaces (на 250-й серії — IPv4 Configuration)"
+
+WEB_HINTS = {
+    "smb": {
+        "telnet-enabled": "Security → TCP/UDP Services → зняти Telnet Service (SSH Service — Enable) → Apply",
+        "http-server": "Security → TCP/UDP Services → HTTPS Service: Enable, зняти HTTP Service → Apply; "
+                       "далі заходити на https://",
+        "ssh-disabled": "Security → TCP/UDP Services → SSH Service: Enable → Apply",
+        "mgmt-no-acl": "Security → Mgmt Access Method → Access Profiles → Add: назва профілю й перше правило "
+                       "(Action: Permit, Applies to Source IP Address: User Defined — мережа адмінів)\n"
+                       "решта правил — Security → Mgmt Access Method → Profile Rules\n"
+                       "потім Access Profiles → Active Access Profile: вибрати профіль → Apply",
+        "session-no-timeout": "Administration → Idle Session Timeout → задати час для HTTP/HTTPS, Console, "
+                              "Telnet і SSH (не Never)",
+        "default-user": "Administration → User Accounts → Add (User Level: Read/Write Management Access (15)); "
+                        "зайти під новим користувачем і видалити cisco",
+        "no-password-complexity": "Security → Password Strength → Password Complexity Settings: Enable",
+        "snmp-default-community": "SNMP → Communities → позначити community → Delete; Add — нова назва, "
+                                  "Access Mode: Read Only, SNMP Management Station: User Defined (адреса моніторингу)",
+        "snmp-rw": "SNMP → Communities → community → Edit → Access Mode: Read Only",
+        "snmp-no-acl": "SNMP → Communities → community → Edit → SNMP Management Station: User Defined "
+                       "(адреса моніторингу)",
+        "no-ntp": ("Administration → Time Settings → System Time → Clock Source: SNTP → Apply\n"
+                   "Administration → Time Settings → SNTP Unicast → SNTP Client Unicast: Enable; Add — адреса сервера",
+                   "Administration → Time Settings → System Time → Main Clock Source (SNTP Servers): Enable → Apply\n"
+                   "Administration → Time Settings → SNTP Unicast → SNTP Client Unicast: Enable; Add — адреса сервера"),
+        "no-syslog": "Administration → System Log → Remote Log Servers → Add — адреса syslog-сервера",
+        "no-timezone": "Administration → Time Settings → System Time → Time Zone Offset: UTC+2; "
+                       "Daylight Savings: Enable, European",
+        "no-banner": "Administration → System Settings → Login Banner",
+        "default-hostname": "Administration → System Settings → Host Name: User Defined",
+        "no-default-gateway": ("Administration → Management Interface → IPv4 Interface → "
+                               "Administrative Default Gateway: User Defined",
+                               _SMB_IPV4 + " → IPv4 Static Routes → Add: Destination 0.0.0.0, "
+                               "Prefix Length 0, Next Hop — адреса шлюзу"),
+        "stp-disabled": "Spanning Tree → STP Status & Global Settings → Spanning Tree State: Enable",
+        "stp-classic": "Spanning Tree → STP Status & Global Settings → STP Operation Mode: Rapid STP",
+        "port-stp-off": "Spanning Tree → STP Interface Settings → порт → Edit → STP: Enable",
+        "access-no-bpduguard": "Spanning Tree → STP Interface Settings → порт → Edit → BPDU Guard: Enable "
+                               "(на решту портів — Copy Settings)",
+        "no-errdisable-recovery": "Port Management → Error Recovery Settings → BPDU Guard: Enable; "
+                                  "Automatic Recovery Interval: 300",
+        "portsec-not-enabled": "Security → Port Security → порт → Edit → Interface Status: Lock",
+        "access-no-portsec": "Security → Port Security → порт → Edit → Interface Status: Lock; "
+                             "Learning Mode: Limited Dynamic Lock; Max No. of Addresses Allowed; "
+                             "Action on Violation (на решту портів — Copy Settings)",
+        "access-vlan1": "VLAN Management → Interface Settings → порт → Edit → Interface VLAN Mode: Access\n"
+                        "VLAN Management → Port VLAN Membership → порт → Join VLAN → потрібний VLAN",
+        "trunk-all-vlans": "VLAN Management → Port VLAN Membership → порт → Join VLAN → "
+                           "Tagged VLANs: User Defined — список потрібних VLAN",
+        "trunk-native1": ("VLAN Management → Interface Settings → порт → Edit → Administrative PVID",
+                          "VLAN Management → Port VLAN Membership → порт → Join VLAN → Native VLAN ID"),
+        "vlan-undefined": "VLAN Management → VLAN Settings → Add — VLAN ID і назва",
+        "vlan-unused": "VLAN Management → VLAN Settings → позначити VLAN → Delete",
+        "svi-vlan1": ("Administration → Management Interface → IPv4 Interface → Management VLAN",
+                      _SMB_IPV4 + " → IPv4 Interface → Add — VLAN керування й адреса"),
+        "no-description": "Port Management → Port Settings → порт → Edit → Description",
+    },
+    "fortigate": {
+        "admin-cleartext": "Network → Interfaces → інтерфейс → Edit → Administrative Access: зняти HTTP і TELNET",
+        "admin-on-wan": "Network → Interfaces → WAN-інтерфейс → Edit → Administrative Access: "
+                        "зняти HTTPS, SSH, HTTP, TELNET, SNMP (лишити щонайбільше PING)",
+        "iface-no-description": "Network → Interfaces → інтерфейс → Edit → Alias",
+        "admin-no-trusthost": "System → Administrators → адміністратор → Edit → Restrict login to trusted hosts",
+        "admin-default-name": "System → Administrators → Create New → Administrator (профіль super_admin); "
+                              "зайти під ним і видалити admin",
+        "admin-no-2fa": "System → Administrators → адміністратор → Edit → Two-factor Authentication",
+        "admin-timeout": "System → Settings → Administration Settings → Idle timeout",
+        "weak-crypto": _NO_GUI,
+        "weak-tls": _NO_GUI,
+        "default-hostname": "System → Settings → Host name",
+        "no-ntp": "System → Settings → System Time → Set Time: NTP → Select server: FortiGuard або Custom",
+        "no-remote-log": "Log & Report → Log Settings → Send logs to syslog (IP-адреса сервера)\n"
+                         "або FortiAnalyzer: Security Fabric → Fabric Connectors → Logging & Analytics",
+        "snmp-default-community": "System → SNMP → SNMP v1/v2c → community → Edit → Community Name",
+        "snmp-any-host": "System → SNMP → SNMP v1/v2c → community → Edit → Hosts: адреса моніторингу",
+        "no-password-policy": "System → Settings → Password Policy → Password scope: Admin",
+        "policy-any-any": "Policy & Objects → Firewall Policy → політика → Edit → Source, Destination, Service",
+        "policy-no-log": "Policy & Objects → Firewall Policy → політика → Edit → Logging Options → "
+                         "Log Allowed Traffic: All Sessions",
+    },
+    "fortiswitch": {
+        "admin-cleartext": "System → Network → Interface → інтерфейс → Edit → Access: зняти HTTP і TELNET",
+        "admin-no-trusthost": "System → Admin → Administrators → адміністратор → Edit → Trusted Hosts",
+        "sw-allowed-all": "Switch → Interface → Physical → порт → Edit → Allowed VLANs",
+        "sw-native1": "Switch → Interface → Physical → порт → Edit → Native VLAN",
+        "sw-stp-off": "Switch → Interface → Physical → порт → Edit → STP: Enable",
+        "no-description": "Switch → Port → Physical → порт → Edit → Description",
+    },
+}
+_WEB_NOTE = {
+    "fortigate": "Шляхи у вебінтерфейсі — для FortiOS 7.x; у старіших версіях назви пунктів можуть трохи відрізнятися.",
+    "fortiswitch": "Шляхи у вебінтерфейсі — для FortiSwitchOS у режимі standalone.",
+}
+
+
+def web_hint(platform: str, code: str, gen: int = 0) -> str:
+    """Шлях у вебінтерфейсі платформи для знахідки code ('' — підказки немає)."""
+    h = WEB_HINTS.get(platform, {}).get(code, "")
+    if isinstance(h, tuple):
+        if gen == 1:
+            return h[0]
+        if gen == 2:
+            return h[1]
+        return f"серії 200/300/500: {h[0]}\nсерії 250/350/550/CBS: {h[1]}"
+    return h
+
+
+# ═════════════════════════════════════════════════════════════════════════════
 #  Точка входу
 # ═════════════════════════════════════════════════════════════════════════════
 
@@ -918,7 +1556,22 @@ def _is_fortinet(text: str) -> bool:
 
 
 def run_audit(text: str, parsed: dict = None) -> AuditReport:
-    rep = audit_fortinet(text, parsed) if _is_fortinet(text) else audit_cisco(text, parsed or {})
+    """Повний звіт: усі знахідки з категоріями й підказками для вебінтерфейсу.
+    Що з цього показувати, вирішує rep.filtered(off) — типово вимкнено rep.default_off."""
+    gen = 0
+    if _is_fortinet(text):
+        rep = audit_fortinet(text, parsed)
+    else:
+        info = smb_info(text)
+        if info:
+            gen = info["gen"]
+            rep = audit_smb(text, parsed or {}, info)
+        else:
+            rep = audit_cisco(text, parsed or {})
+    for f in rep.findings:
+        f.cat = CODE_CAT.get(f.code, "system")
+        f.web = web_hint(rep.platform, f.code, gen)
+    rep.web_note = rep.web_note or _WEB_NOTE.get(rep.platform, "")
     rep.findings.sort(key=lambda f: SEV_ORDER[f.sev])
     return rep
 
@@ -929,6 +1582,10 @@ def report_text(rep: AuditReport, hostname: str = "") -> str:
            summary_text(rep), ""]
     for note in rep.skipped:
         out += [f"! {note}", ""]
+    if rep.hidden:
+        out += ["! Вимкнені категорії (у звіт не потрапили): " + ", ".join(rep.hidden), ""]
+    if rep.web_note and any(f.web for f in rep.findings):
+        out += [rep.web_note, ""]
     for i, f in enumerate(rep.findings, 1):
         out.append(f"{i}. [{SEV_LABEL[f.sev]}] {f.title}")
         out.append(f"   Чому: {f.why}")
@@ -937,6 +1594,9 @@ def report_text(rep: AuditReport, hostname: str = "") -> str:
         if f.fix:
             out.append("   Як виправити:")
             out += ["      " + ln for ln in f.fix.splitlines()]
+        if f.web:
+            out.append("   У вебінтерфейсі:")
+            out += ["      " + ln for ln in f.web.splitlines()]
         out.append("")
     if not rep.findings:
         out.append("Недолаштованого не знайдено.")
