@@ -1,0 +1,27 @@
+SW-LAB#show mac address-table
+          Mac Address Table
+-------------------------------------------
+
+Vlan    Mac Address       Type        Ports
+----    -----------       --------    -----
+ All    0100.0ccc.cccc    STATIC      CPU
+ All    ffff.ffff.ffff    STATIC      CPU
+  10    7cd3.0a15.84d8    DYNAMIC     Gi0/3
+  10    7cd3.0a4f.a281    DYNAMIC     Gi0/4
+  10    7cd3.0a6a.6f0f    DYNAMIC     Gi0/24
+  10    7cd3.0aee.0ca9    DYNAMIC     Gi0/1
+  10    906c.ac4c.123b    DYNAMIC     Gi0/24
+  10    a4bb.6d23.7328    DYNAMIC     Gi0/2
+  10    a4bb.6d25.5404    DYNAMIC     Gi0/24
+  10    a4bb.6db2.3c6f    DYNAMIC     Gi0/24
+  10    a4bb.6dbb.2737    DYNAMIC     Gi0/24
+  10    a4bb.6de4.fb44    DYNAMIC     Gi0/24
+  10    d8bb.c18f.86be    DYNAMIC     Gi0/24
+  10    d8bb.c1da.2cec    DYNAMIC     Gi0/24
+  20    906c.ac4c.123b    DYNAMIC     Gi0/24
+  30    906c.ac4c.123b    DYNAMIC     Gi0/24
+  40    906c.ac4c.123b    DYNAMIC     Gi0/24
+  50    906c.ac4c.123b    DYNAMIC     Gi0/24
+  99    906c.ac4c.123b    DYNAMIC     Gi0/24
+Total Mac Addresses for this criterion: 19
+SW-LAB#

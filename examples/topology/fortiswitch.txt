@@ -1,0 +1,71 @@
+S124FPTF23004921 # diagnose switch mac-address list
+
+MAC: 7c:d3:0a:26:93:4b  VLAN: 10 Port: port3(port-id 3)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: 7c:d3:0a:3c:ea:27  VLAN: 10 Port: port2(port-id 2)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: 7c:d3:0a:57:5d:ca  VLAN: 10 Port: port5(port-id 5)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: 7c:d3:0a:6b:a2:b0  VLAN: 10 Port: port6(port-id 6)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: 90:6c:ac:4c:12:3b  VLAN: 10 Port: port24(port-id 24)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: a4:bb:6d:7c:cf:25  VLAN: 10 Port: port24(port-id 24)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: a4:bb:6d:f7:86:e4  VLAN: 10 Port: port1(port-id 1)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: d8:bb:c1:28:f2:19  VLAN: 10 Port: port24(port-id 24)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: d8:bb:c1:3f:16:94  VLAN: 10 Port: port24(port-id 24)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: d8:bb:c1:84:e7:3c  VLAN: 10 Port: port4(port-id 4)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: 80:5e:c0:9c:b0:eb  VLAN: 20 Port: port24(port-id 24)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: 80:5e:c0:c8:4d:8d  VLAN: 20 Port: port24(port-id 24)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: 90:6c:ac:4c:12:3b  VLAN: 20 Port: port24(port-id 24)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: 90:6c:ac:4c:12:3b  VLAN: 30 Port: port24(port-id 24)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: 90:6c:ac:4c:12:3b  VLAN: 40 Port: port24(port-id 24)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: 90:6c:ac:4c:12:3b  VLAN: 50 Port: port24(port-id 24)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: 90:6c:ac:4c:12:3b  VLAN: 99 Port: port24(port-id 24)
+  Flags: 0x00000041 [ hit dynamic ]
+
+MAC: 90:6c:ac:36:f9:9e  VLAN: 4094 Port: internal(port-id 29)
+  Flags: 0x00000020 [ static ]
+
+Total Displayed: 18
+
+S124FPTF23004921 # get switch lldp neighbors-summary
+
+Capability codes:
+	R:Router, B:Bridge, T:Telephone, C:DOCSIS Cable Device
+	W:WLAN Access Point, P:Repeater, S:Station, O:Other
+
+Portname    Status   Device-name                 TTL   Capability  MED-type  Port-ID
+__________  _______  __________________________  ____  __________  ________  _______
+port1       Up       -                           -     -           -         -
+port23      Down     -                           -     -           -         -
+port24      Up       SW-CORE.corp.local          120   BR          -         Gi1/0/11
+
+S124FPTF23004921 # 

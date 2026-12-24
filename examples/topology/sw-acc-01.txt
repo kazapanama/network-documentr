@@ -1,0 +1,79 @@
+SW-ACC-01#show mac address-table
+          Mac Address Table
+-------------------------------------------
+
+Vlan    Mac Address       Type        Ports
+----    -----------       --------    -----
+ All    0100.0ccc.cccc    STATIC      CPU
+ All    ffff.ffff.ffff    STATIC      CPU
+  10    7cd3.0a08.1006    DYNAMIC     Gi1/0/20
+  10    7cd3.0a27.283e    DYNAMIC     Gi1/0/20
+  10    7cd3.0a6a.6f0f    DYNAMIC     Po1
+  10    7cd3.0ac7.4254    DYNAMIC     Gi1/0/4
+  10    7cd3.0acc.cc3f    DYNAMIC     Gi1/0/6
+  10    906c.ac4c.123b    DYNAMIC     Po1
+  10    a4bb.6d25.5404    DYNAMIC     Po1
+  10    a4bb.6d3b.026c    DYNAMIC     Gi1/0/8
+  10    a4bb.6d5d.2802    DYNAMIC     Gi1/0/20
+  10    a4bb.6d7c.cf25    DYNAMIC     Gi1/0/3
+  10    a4bb.6d96.9e58    DYNAMIC     Gi1/0/20
+  10    a4bb.6db2.3c6f    DYNAMIC     Po1
+  10    a4bb.6db4.0928    DYNAMIC     Gi1/0/11
+  10    a4bb.6dbb.2737    DYNAMIC     Po1
+  10    a4bb.6dc1.626e    DYNAMIC     Gi1/0/7
+  10    a4bb.6df7.e3df    DYNAMIC     Gi1/0/20
+  10    d8bb.c128.f219    DYNAMIC     Gi1/0/1
+  10    d8bb.c13f.1694    DYNAMIC     Gi1/0/2
+  10    d8bb.c158.1569    DYNAMIC     Gi1/0/20
+  10    d8bb.c170.f589    DYNAMIC     Gi1/0/5
+  10    d8bb.c18b.bf33    DYNAMIC     Gi1/0/9
+  10    d8bb.c18f.86be    DYNAMIC     Po1
+  10    d8bb.c1a8.f506    DYNAMIC     Gi1/0/10
+  10    d8bb.c1ad.8417    DYNAMIC     Gi1/0/20
+  10    d8bb.c1c7.6fb0    DYNAMIC     Gi1/0/12
+  10    d8bb.c1da.2cec    DYNAMIC     Po1
+  20    000b.823a.1304    DYNAMIC     Gi1/0/7
+  20    000b.824d.ba41    DYNAMIC     Gi1/0/5
+  20    805e.c05b.7a76    DYNAMIC     Gi1/0/11
+  20    805e.c09c.b0eb    DYNAMIC     Gi1/0/1
+  20    805e.c0c8.4d8d    DYNAMIC     Gi1/0/3
+  20    805e.c0ef.f924    DYNAMIC     Gi1/0/9
+  20    906c.ac4c.123b    DYNAMIC     Po1
+  30    7cd3.0a51.2c97    DYNAMIC     Gi1/0/24
+  30    7cd3.0ab1.4028    DYNAMIC     Gi1/0/24
+  30    906c.ac4c.123b    DYNAMIC     Po1
+  30    a4bb.6d91.e558    DYNAMIC     Gi1/0/24
+  40    906c.ac4c.123b    DYNAMIC     Po1
+  50    906c.ac4c.123b    DYNAMIC     Po1
+  99    906c.ac4c.123b    DYNAMIC     Po1
+  99    e81c.ba96.7a64    DYNAMIC     Gi1/0/24
+Total Mac Addresses for this criterion: 43
+SW-ACC-01#show cdp neighbors
+Capability Codes: R - Router, T - Trans Bridge, B - Source Route Bridge
+                  S - Switch, H - Host, I - IGMP, r - Repeater, P - Phone,
+                  D - Remote, C - CVTA, M - Two-port Mac Relay
+
+Device ID        Local Intrfce     Holdtme    Capability  Platform  Port ID
+SW-CORE.corp.local
+                 Ten 1/0/1         150            R S I   C9300-48P Ten 1/1/1
+SW-CORE.corp.local
+                 Ten 1/0/2         123            R S I   C9300-48P Ten 1/1/2
+
+Total cdp entries displayed : 2
+SW-ACC-01#show lldp neighbors
+Capability codes:
+    (R) Router, (B) Bridge, (T) Telephone, (C) DOCSIS Cable Device
+    (W) WLAN Access Point, (P) Repeater, (S) Station, (O) Other
+
+Device ID           Local Intf     Hold-time  Capability      Port ID
+FortiAP-431F        Gi1/0/24       120        B,W             e8:1c:ba:96:7a:64
+
+Total entries displayed: 1
+SW-ACC-01#show etherchannel summary
+Number of channel-groups in use: 1
+Number of aggregators:           1
+
+Group  Port-channel  Protocol    Ports
+------+-------------+-----------+-----------------------------------------------
+1      Po1(SU)         LACP      Te1/0/1(P)    Te1/0/2(P)
+SW-ACC-01#

@@ -1,0 +1,120 @@
+SW-CORE#show mac address-table
+          Mac Address Table
+-------------------------------------------
+
+Vlan    Mac Address       Type        Ports
+----    -----------       --------    -----
+ All    0100.0ccc.cccc    STATIC      CPU
+ All    ffff.ffff.ffff    STATIC      CPU
+  10    0020.6b08.baa7    DYNAMIC     Te1/1/3
+  10    7cd3.0a08.1006    DYNAMIC     Po1
+  10    7cd3.0a15.84d8    DYNAMIC     Te1/1/3
+  10    7cd3.0a26.934b    DYNAMIC     Gi1/0/11
+  10    7cd3.0a27.283e    DYNAMIC     Po1
+  10    7cd3.0a3c.ea27    DYNAMIC     Gi1/0/11
+  10    7cd3.0a4f.a281    DYNAMIC     Te1/1/3
+  10    7cd3.0a57.5dca    DYNAMIC     Gi1/0/11
+  10    7cd3.0a6a.6f0f    DYNAMIC     Te1/1/3
+  10    7cd3.0a6b.a2b0    DYNAMIC     Gi1/0/11
+  10    7cd3.0ac7.4254    DYNAMIC     Po1
+  10    7cd3.0acc.cc3f    DYNAMIC     Po1
+  10    7cd3.0aee.0ca9    DYNAMIC     Te1/1/3
+  10    906c.ac4c.123b    DYNAMIC     Gi1/0/1
+  10    a4bb.6d23.7328    DYNAMIC     Te1/1/3
+  10    a4bb.6d25.5404    DYNAMIC     Te1/1/3
+  10    a4bb.6d3b.026c    DYNAMIC     Po1
+  10    a4bb.6d5d.2802    DYNAMIC     Po1
+  10    a4bb.6d7c.cf25    DYNAMIC     Po1
+  10    a4bb.6d96.9e58    DYNAMIC     Po1
+  10    a4bb.6db2.3c6f    DYNAMIC     Te1/1/3
+  10    a4bb.6db4.0928    DYNAMIC     Po1
+  10    a4bb.6dbb.2737    DYNAMIC     Te1/1/3
+  10    a4bb.6dc1.626e    DYNAMIC     Po1
+  10    a4bb.6de4.fb44    DYNAMIC     Te1/1/3
+  10    a4bb.6df7.86e4    DYNAMIC     Gi1/0/11
+  10    a4bb.6df7.e3df    DYNAMIC     Po1
+  10    d8bb.c103.4d66    DYNAMIC     Te1/1/3
+  10    d8bb.c128.f219    DYNAMIC     Po1
+  10    d8bb.c13f.1694    DYNAMIC     Po1
+  10    d8bb.c158.1569    DYNAMIC     Po1
+  10    d8bb.c170.f589    DYNAMIC     Po1
+  10    d8bb.c184.e73c    DYNAMIC     Gi1/0/11
+  10    d8bb.c18b.bf33    DYNAMIC     Po1
+  10    d8bb.c18f.86be    DYNAMIC     Te1/1/3
+  10    d8bb.c1a8.f506    DYNAMIC     Po1
+  10    d8bb.c1ad.8417    DYNAMIC     Po1
+  10    d8bb.c1c7.6fb0    DYNAMIC     Po1
+  10    d8bb.c1da.2cec    DYNAMIC     Te1/1/3
+  20    000b.823a.1304    DYNAMIC     Po1
+  20    000b.824d.ba41    DYNAMIC     Po1
+  20    805e.c05b.7a76    DYNAMIC     Po1
+  20    805e.c09c.b0eb    DYNAMIC     Po1
+  20    805e.c0c8.4d8d    DYNAMIC     Po1
+  20    805e.c0ef.f924    DYNAMIC     Po1
+  20    906c.ac4c.123b    DYNAMIC     Gi1/0/1
+  30    7cd3.0a2f.8670    DYNAMIC     Te1/1/3
+  30    7cd3.0a51.2c97    DYNAMIC     Po1
+  30    7cd3.0ab1.4028    DYNAMIC     Po1
+  30    7cd3.0af4.941d    DYNAMIC     Te1/1/3
+  30    906c.ac4c.123b    DYNAMIC     Gi1/0/1
+  30    a4bb.6d40.7201    DYNAMIC     Te1/1/3
+  30    a4bb.6d91.e558    DYNAMIC     Po1
+  30    d8bb.c182.4c1c    DYNAMIC     Te1/1/3
+  30    d8bb.c199.724c    DYNAMIC     Te1/1/3
+  40    3cef.8c41.bed4    DYNAMIC     Gi1/0/10
+  40    4419.b60e.5045    DYNAMIC     Gi1/0/10
+  40    4419.b62e.a68e    DYNAMIC     Gi1/0/10
+  40    4419.b676.813e    DYNAMIC     Gi1/0/10
+  40    4419.b686.97a8    DYNAMIC     Gi1/0/10
+  40    4419.b6f3.1af3    DYNAMIC     Gi1/0/10
+  40    906c.ac4c.123b    DYNAMIC     Gi1/0/1
+  50    0011.32a1.b2c3    DYNAMIC     Gi1/0/5
+  50    0050.5617.149d    DYNAMIC     Te1/1/8
+  50    0050.5621.6fda    DYNAMIC     Te1/1/8
+  50    0050.562a.abfe    DYNAMIC     Te1/1/8
+  50    0050.562d.1371    DYNAMIC     Te1/1/8
+  50    0050.5639.536b    DYNAMIC     Te1/1/8
+  50    0050.5661.2dd2    DYNAMIC     Te1/1/8
+  50    0050.569f.ae92    DYNAMIC     Te1/1/8
+  50    0050.56d5.a4fd    DYNAMIC     Te1/1/8
+  50    0050.56eb.9757    DYNAMIC     Te1/1/8
+  50    906c.ac4c.123b    DYNAMIC     Gi1/0/1
+  99    906c.ac4c.123b    DYNAMIC     Gi1/0/1
+  99    e81c.ba96.7a64    DYNAMIC     Po1
+  99    e81c.ba96.b50a    DYNAMIC     Te1/1/3
+Total Mac Addresses for this criterion: 78
+SW-CORE#show cdp neighbors
+Capability Codes: R - Router, T - Trans Bridge, B - Source Route Bridge
+                  S - Switch, H - Host, I - IGMP, r - Repeater, P - Phone,
+                  D - Remote, C - CVTA, M - Two-port Mac Relay
+
+Device ID        Local Intrfce     Holdtme    Capability  Platform  Port ID
+SW-ACC-01.corp.local
+                 Ten 1/1/1         159              S I   WS-C2960X Ten 1/0/1
+SW-ACC-01.corp.local
+                 Ten 1/1/2         156              S I   WS-C2960X Ten 1/0/2
+SW-ACC-02.corp.local
+                 Ten 1/1/3         128              S I   WS-C2960X Gig 1/0/48
+esxi-01.corp.local
+                 Ten 1/1/8         120                S   VMware ES vmnic4
+
+Total cdp entries displayed : 4
+SW-CORE#show lldp neighbors
+Capability codes:
+    (R) Router, (B) Bridge, (T) Telephone, (C) DOCSIS Cable Device
+    (W) WLAN Access Point, (P) Repeater, (S) Station, (O) Other
+
+Device ID           Local Intf     Hold-time  Capability      Port ID
+FGT-EDGE            Gi1/0/1        120        B,R             port2
+S124FPTF23004921    Gi1/0/11       120        B,R             port24
+nas-backup          Gi1/0/5        120                        0011.32a1.b2c3
+
+Total entries displayed: 3
+SW-CORE#show etherchannel summary
+Number of channel-groups in use: 1
+Number of aggregators:           1
+
+Group  Port-channel  Protocol    Ports
+------+-------------+-----------+-----------------------------------------------
+1      Po1(SU)         LACP      Te1/1/1(P)    Te1/1/2(P)
+SW-CORE#

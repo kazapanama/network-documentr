@@ -1,0 +1,25 @@
+SG-WAREHOUSE#show mac address-table
+Flags: I - Internal usage VLAN
+Aging time is 300 sec
+
+    Vlan          Mac Address         Port       Type    
+------------ --------------------- ---------- ---------- 
+     1         00:42:5a:f8:28:76       0         self    
+    10         90:6c:ac:4c:12:3b      gi28     dynamic   
+    10         a4:bb:6d:7c:cf:25      gi28     dynamic   
+    10         d8:bb:c1:28:f2:19      gi28     dynamic   
+    10         d8:bb:c1:3f:16:94      gi28     dynamic   
+    20         80:5e:c0:9c:b0:eb      gi28     dynamic   
+    20         80:5e:c0:c8:4d:8d      gi28     dynamic   
+    20         90:6c:ac:4c:12:3b      gi28     dynamic   
+    30         90:6c:ac:4c:12:3b      gi28     dynamic   
+    40         3c:ef:8c:41:be:d4      gi2      dynamic   
+    40         44:19:b6:0e:50:45      gi3      dynamic   
+    40         44:19:b6:2e:a6:8e      gi6      dynamic   
+    40         44:19:b6:76:81:3e      gi5      dynamic   
+    40         44:19:b6:86:97:a8      gi1      dynamic   
+    40         44:19:b6:f3:1a:f3      gi4      dynamic   
+    40         90:6c:ac:4c:12:3b      gi28     dynamic   
+    50         90:6c:ac:4c:12:3b      gi28     dynamic   
+    99         90:6c:ac:4c:12:3b      gi28     dynamic   
+SG-WAREHOUSE#

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 network-documentr — Cisco 'show running-config' / Fortinet 'show full-configuration'
-→ DOCX generator
+→ DOCX generator; show mac address-table / cdp / lldp → схема мережі у Visio (topology.py)
 """
 
 import re
@@ -24,6 +24,10 @@ import json
 
 from audit import (run_audit, report_text, summary_text, short_summary, SEV_LABEL,
                    effective_off, category_overrides, smb_info, smb_canon_iface)
+import cheatsheet
+import topology
+import topo_draw
+from vsdx import write_vsdx
 
 # ── Colours ───────────────────────────────────────────────────────────────────
 C_DARK_BLUE   = "1A2B4A"
@@ -1417,7 +1421,7 @@ _G_OFF     = "#7d8796"   # приглушений текст: вимкнена �
 class App(_BASE):
     def __init__(self):
         super().__init__()
-        self.title("network-documentr — Cisco / Fortinet DOCX Generator")
+        self.title("network-documentr — документація, аудит і схеми Cisco / Fortinet")
         self.resizable(False, True)
         self.geometry("560x155")
         self.configure(bg=_G_BG)
@@ -1428,6 +1432,10 @@ class App(_BASE):
 
         self._paths: list = []
         self._config_entries: list = []
+        self._captures: list = []            # режим «Схема»: [{path, text, name, needs_name, devices}]
+        self._mode = "doc"
+        self._topo_win = None
+        self._cheat_win = None
         self._audit_prefs = load_audit_prefs()
         self._audit_win = None
         self._status = tk.StringVar(
@@ -1539,6 +1547,12 @@ class App(_BASE):
         s.configure("CatNote.TLabel",
             background=_G_BG, foreground=_G_OFF, font=("Segoe UI", 8))
 
+        for name, bg, fg in (("ModeOn.TButton", _G_IN, _G_ACCENT), ("ModeOff.TButton", _G_BG, _G_OFF)):
+            s.configure(name, background=bg, foreground=fg, bordercolor=_G_BORDER, lightcolor=bg, darkcolor=bg,
+                        relief="flat", font=("Arial", 10, "bold"), padding=(12, 6), borderwidth=1)
+            s.map(name, background=[("active", "#333333")], foreground=[("active", _G_ACCH)],
+                  lightcolor=[("active", "#333333")], bordercolor=[("active", _G_BORDER)])
+
         s.configure("Blue.TButton",
             background="#0078d4", foreground="#ffffff",
             bordercolor="#0078d4", lightcolor="#0078d4", darkcolor="#0078d4",
@@ -1559,10 +1573,20 @@ class App(_BASE):
         self._f = f
         self._dynamic_widgets: list = []
 
+        modes = ttk.Frame(f)
+        modes.grid(row=0, column=0, columnspan=3, sticky="ew", padx=10, pady=(0, 6))
+        modes.columnconfigure((0, 1), weight=1, uniform="mode")
+        self._mode_btns = {}
+        for col, (mode, label) in enumerate((("doc", "Документація й аудит"), ("topo", "Схема мережі"))):
+            b = ttk.Button(modes, text=label, cursor="hand2", command=lambda m=mode: self._set_mode(m),
+                           style="ModeOn.TButton" if mode == self._mode else "ModeOff.TButton")
+            b.grid(row=0, column=col, sticky="ew")
+            self._mode_btns[mode] = b
+
         self._btn_load = ttk.Button(f, text="Завантажити конфігурації",
                                     style="Blue.TButton", command=self._browse,
                                     cursor="hand2")
-        self._btn_load.grid(row=0, column=0, columnspan=3, sticky="ew", **PAD)
+        self._btn_load.grid(row=1, column=0, columnspan=3, sticky="ew", **PAD)
         if _HAS_DND:
             self.drop_target_register(DND_FILES)
             self.dnd_bind("<<Drop>>", self._on_drop)
@@ -1584,6 +1608,173 @@ class App(_BASE):
         self._actions.grid(row=1000, column=2, padx=10, pady=2, sticky="e")
         self._actions.grid_remove()
 
+        self._topo_actions = ttk.Frame(f)
+        ttk.Button(self._topo_actions, text="Що вводити?", style="TButton", cursor="hand2",
+                   command=self._open_cheatsheet).pack(side="left", padx=(0, 8))
+        ttk.Button(self._topo_actions, text="Вставити", style="TButton", cursor="hand2",
+                   command=self._paste_capture).pack(side="left")
+        self._btn_topo = ttk.Button(self._topo_actions, text="Намалювати схему", style="Blue.TButton",
+                                    cursor="hand2", command=self._open_topology)
+        self._btn_topo.pack(side="left", padx=(8, 0))
+        self.bind("<Control-v>", self._on_ctrl_v)
+
+    # ── Режим «Схема мережі» ──────────────────────────────────────────────────
+    _DOC_HINT = "Оберіть файл конфігурації та заповніть поля."
+    _TOPO_HINT = "Cisco, SG/CBS і FortiSwitch"
+
+    def _set_mode(self, mode: str):
+        if mode == self._mode:
+            return
+        self._mode = mode
+        for m, b in self._mode_btns.items():
+            b.configure(style="ModeOn.TButton" if m == mode else "ModeOff.TButton")
+        self._refresh_mode()
+
+    def _refresh_mode(self):
+        """Кнопки, рядок статусу й список файлів — під поточний режим."""
+        if self._mode == "topo":
+            n = len(self._captures)
+            self._btn_load.configure(text=f"Додати ще виводи  ·  файлів: {n}" if n
+                                     else "Завантажити виводи show mac / cdp / lldp",
+                                     style="Loaded.TButton" if n else "Blue.TButton")
+            self._actions.grid_remove()
+            self._topo_actions.grid(row=1000, column=2, padx=10, pady=2, sticky="e")
+            if n:
+                self._btn_topo.pack(side="left", padx=(8, 0))
+            else:
+                self._btn_topo.pack_forget()
+            devs = {d.key for c in self._captures for d in c["devices"]}
+            self._status.set("Пристроїв: " + str(len(devs)) if n else self._TOPO_HINT)
+        else:
+            n = len(self._config_entries)
+            self._topo_actions.grid_remove()
+            self._btn_load.configure(text=f"Завантажено конфігурацій: {n}" if n else "Завантажити конфігурації",
+                                     style="Loaded.TButton" if n else "Blue.TButton")
+            if n:
+                self._actions.grid(row=1000, column=2, padx=10, pady=2, sticky="e")
+            else:
+                self._actions.grid_remove()
+            self._status.set("" if n else self._DOC_HINT)
+        self._rebuild_entries_ui()
+
+    @staticmethod
+    def _make_capture(name: str, text: str, path: str = "") -> dict:
+        """Розібрати один файл. needs_name — у тексті немає hostname, тож назву пристрою можна вписати."""
+        mark = "без назви"
+        devices = topology.parse_text(text, mark, parse_version_inventory, parse_config)
+        needs = any(d.name == mark for d in devices)
+        for d in devices:
+            if d.name == mark:
+                d.name = name
+        return {"path": path, "title": Path(path).name if path else name, "text": text,
+                "name": tk.StringVar(value=name), "needs_name": needs, "devices": devices}
+
+    def _add_captures(self, paths: list):
+        errors = []
+        for p in paths:
+            try:
+                cap = self._make_capture(Path(p).stem, read_file_safe(p), p)
+            except Exception as exc:
+                errors.append(f"{Path(p).name}: {exc}")
+                continue
+            old = next((i for i, c in enumerate(self._captures) if c["path"] == p), None)
+            if old is None:
+                self._captures.append(cap)
+            else:
+                self._captures[old] = cap                 # той самий файл ще раз — оновлюємо
+        self._refresh_mode()
+        if errors:
+            messagebox.showerror("Не вдалося прочитати", "\n".join(errors))
+
+    def _on_ctrl_v(self, event):
+        if self._mode == "topo" and not isinstance(event.widget, (tk.Entry, ttk.Entry)):
+            self._paste_capture()
+
+    def _paste_capture(self):
+        try:
+            text = self.clipboard_get()
+        except tk.TclError:
+            text = ""
+        n = sum(1 for c in self._captures if not c["path"]) + 1
+        cap = self._make_capture(f"Вставка {n}", text)
+        if not cap["devices"]:
+            self._status.set("У буфері немає виводу show mac / cdp / lldp")
+            return
+        if not cap["needs_name"]:
+            cap["title"] = "Вставка: " + ", ".join(d.name for d in cap["devices"][:3])
+        self._captures.append(cap)
+        self._refresh_mode()
+
+    def _remove_capture(self, index: int):
+        self._captures.pop(index)
+        self._refresh_mode()
+
+    def _build_capture_rows(self):
+        """Список файлів режиму «Схема»: компактно й із прокруткою — комутаторів буває багато."""
+        wrap = ttk.Frame(self._f)
+        wrap.grid(row=2, column=0, columnspan=3, sticky="ew", padx=10, pady=(6, 0))
+        self._dynamic_widgets.append(wrap)
+        cv = tk.Canvas(wrap, bg=_G_BG, highlightthickness=0, bd=0, width=500)
+        inner = ttk.Frame(cv)
+        cv.create_window(0, 0, window=inner, anchor="nw", tags="in")
+        inner.columnconfigure(0, weight=1)
+        for i, c in enumerate(self._captures):
+            top = ttk.Frame(inner)
+            top.grid(row=2 * i, column=0, sticky="ew", pady=(6, 0))
+            ttk.Label(top, text=c["title"], style="Filename.TLabel").pack(side="left")
+            kw = {"image": self._close_img} if self._close_img else {"text": "×"}
+            ttk.Button(top, **kw, style="X.TButton", cursor="hand2",
+                       command=lambda n=i: self._remove_capture(n)).pack(side="right")
+            if c["needs_name"]:
+                ttk.Entry(top, textvariable=c["name"], width=18).pack(side="right", padx=(0, 4))
+                ttk.Label(top, text="Назва:").pack(side="right", padx=(0, 6))
+            lines = [(f"{d.name}  ·  " if not c["needs_name"] or len(c["devices"]) > 1 else "")
+                     + topology.device_status(d) for d in c["devices"][:6]]
+            if len(c["devices"]) > 6:
+                lines.append(f"і ще пристроїв: {len(c['devices']) - 6}")
+            ttk.Label(inner, text="\n".join(lines) or "Тут немає таблиці MAC, CDP чи LLDP",
+                      style="Status.TLabel", justify="left").grid(row=2 * i + 1, column=0, sticky="w")
+        inner.update_idletasks()
+        full = inner.winfo_reqheight()
+        height = min(full, max(200, self.winfo_screenheight() - 420))
+        cv.configure(height=height, scrollregion=(0, 0, 0, full))
+        if full > height:
+            sb = ttk.Scrollbar(wrap, orient="vertical", command=cv.yview)
+            sb.pack(side="right", fill="y")
+            cv.configure(yscrollcommand=sb.set)
+            for w in [cv] + [x for x in self._walk(inner)]:
+                w.bind("<MouseWheel>", lambda e: cv.yview_scroll(-e.delta // 120 * 3, "units"))
+        cv.pack(side="left", fill="both", expand=True)
+        cv.bind("<Configure>", lambda e: cv.itemconfigure("in", width=e.width))
+
+    @staticmethod
+    def _walk(w):
+        for c in w.winfo_children():
+            yield c
+            yield from App._walk(c)
+
+    def _open_cheatsheet(self):
+        if self._cheat_win is not None and self._cheat_win.winfo_exists():
+            self._cheat_win.lift()
+            self._cheat_win.focus_set()
+            return
+        self._cheat_win = CheatSheetWindow(self)
+
+    def _open_topology(self):
+        files = []
+        for c in self._captures:
+            files.append((c["name"].get().strip() or c["title"], c["text"]))
+        devices = topology.parse_captures(files, parse_version_inventory, parse_config)
+        if not devices:
+            messagebox.showinfo("Схема мережі", "У цих файлах немає таблиць MAC, CDP чи LLDP.\n\n"
+                                "Потрібні виводи show mac address-table, show cdp neighbors, show lldp neighbors, "
+                                "а з FortiSwitch — diagnose switch mac-address list і get switch lldp neighbors-summary.")
+            return
+        if self._topo_win is not None and self._topo_win.winfo_exists():
+            self._topo_win.destroy()
+        first = next((c["path"] for c in self._captures if c["path"]), "")
+        self._topo_win = TopologyWindow(self, devices, str(Path(first).parent) if first else "")
+
     def _rebuild_entries_ui(self):
         for w in self._dynamic_widgets:
             w.destroy()
@@ -1591,7 +1782,13 @@ class App(_BASE):
 
         PAD = {"padx": 10, "pady": 3}
         f = self._f
-        row = 1
+        if self._mode == "topo":
+            if self._captures:
+                self._build_capture_rows()
+            self.update_idletasks()
+            self.geometry(f"560x{self.winfo_reqheight()}")
+            return
+        row = 2
         for i, entry in enumerate(self._config_entries):
             if i > 0:
                 w = ttk.Separator(f, orient="horizontal")
@@ -1672,7 +1869,8 @@ class App(_BASE):
 
     def _browse(self):
         paths = filedialog.askopenfilenames(
-            title="Оберіть файл(и) show running-config / show full-configuration",
+            title="Оберіть файл(и) show running-config / show full-configuration" if self._mode == "doc"
+            else "Оберіть файли з show mac address-table, show cdp neighbors, show lldp neighbors",
             filetypes=[("Config files", "*.txt *.conf *.cfg *.log"),
                        ("All files", "*.*")],
         )
@@ -1680,7 +1878,23 @@ class App(_BASE):
             return
         self._load_files(list(paths))
 
+    @staticmethod
+    def _only_captures(paths: list) -> bool:
+        """Самі виводи без жодного конфігу — для них доречний лише режим «Схема»."""
+        try:
+            texts = [read_file_safe(p) for p in paths]
+        except OSError:
+            return False
+        return bool(texts) and all(
+            not re.search(r"^\s*(?:interface \S|config system )", t, re.M) and topology.looks_like_capture(t)
+            for t in texts)
+
     def _load_files(self, paths: list):
+        if self._mode == "doc" and self._only_captures(paths):
+            self._set_mode("topo")
+        if self._mode == "topo":
+            self._add_captures(paths)
+            return
         try:
             texts = [read_file_safe(p) for p in paths]
             parsed_list = [parse_config(t) for t in texts]
@@ -2015,6 +2229,267 @@ class AuditWindow(tk.Toplevel):
             messagebox.showerror("Помилки", "\n".join(errors), parent=self)
         if saved:
             messagebox.showinfo("Готово", f"Збережено {len(saved)}:\n" + "\n".join(saved), parent=self)
+
+
+class CheatSheetWindow(tk.Toplevel):
+    """Що вводити на якому пристрої, щоб вийшла схема, і навіщо кожна команда (дані — cheatsheet.py)."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.title("Що вводити на комутаторах")
+        self.configure(bg=_G_BG)
+        self.resizable(False, False)
+        try:
+            self.iconbitmap(_asset("app_icon.ico"))
+        except Exception:
+            pass
+        nb = ttk.Notebook(self)
+        nb.pack(fill="both", expand=True, padx=12, pady=12)
+        for sheet in cheatsheet.SHEETS:
+            nb.add(self._page(nb, sheet), text=sheet.title)
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.after(50, lambda: App._dark_titlebar(self))
+
+    def _page(self, nb, sheet):
+        page = ttk.Frame(nb, padding="14 12 14 12")
+
+        def label(text, fg=_G_FG, font=("Segoe UI", 10), pady=0):
+            tk.Label(page, text=text, bg=_G_BG, fg=fg, font=font, wraplength=640, justify="left",
+                     anchor="w").pack(fill="x", pady=pady)
+
+        label(sheet.intro, pady=(0, 6))
+        for st in sheet.steps:
+            if st.command:                                  # Entry, щоб команду можна було виділити мишкою
+                e = tk.Entry(page, font=("Consolas", 11), fg=_G_ACCENT, readonlybackground=_G_IN, relief="flat",
+                             highlightthickness=0, bd=4)
+                e.insert(0, st.text)
+                e.configure(state="readonly")
+                e.pack(fill="x", pady=(7, 1))
+            else:
+                label("У вебці:  " + st.text, fg="#fbbf24", font=("Segoe UI", 10, "bold"), pady=(7, 1))
+            label(st.why, fg=_G_LBL, font=("Segoe UI", 9))
+        label(sheet.note, fg=_G_LBL, font=("Segoe UI", 9), pady=(12, 0))
+        btn = ttk.Button(page, text="Скопіювати команди", style="Blue.TButton", cursor="hand2")
+        btn.configure(command=lambda: self._copy(btn, sheet.commands()))
+        btn.pack(side="bottom", anchor="e", pady=(12, 0))
+        return page
+
+    def _copy(self, btn, text):
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        btn.configure(text="Скопійовано")
+        self.after(1500, lambda: btn.winfo_exists() and btn.configure(text="Скопіювати команди"))
+
+
+class TopologyWindow(tk.Toplevel):
+    """Схема мережі: перегляд сторінок такими, якими вони будуть у Visio, і збереження в .vsdx."""
+
+    _KINDS = (("ap", "Точки доступу", True), ("host", "Сервери й інші хости", True), ("phone", "Телефони", False))
+
+    def __init__(self, app, devices: list, folder: str):
+        super().__init__(app)
+        self.title("Схема мережі")
+        self.configure(bg=_G_BG)
+        self.geometry("1180x760")
+        self.minsize(760, 440)
+        try:
+            self.iconbitmap(_asset("app_icon.ico"))
+        except Exception:
+            pass
+        self._devices, self._folder = devices, folder
+        self._pages, self._page = [], 0
+        self._scale, self._ox, self._oy, self._fitted = 60.0, 0.0, 0.0, True
+
+        outer = ttk.Frame(self, padding="12 10 12 10")
+        outer.pack(fill="both", expand=True)
+        side = ttk.Frame(outer, width=230)
+        side.pack(side="left", fill="y", padx=(0, 12))
+        side.pack_propagate(False)
+
+        ttk.Label(side, text="ПОКАЗУВАТИ НА СХЕМІ", style="CatHead.TLabel").pack(anchor="w", pady=(2, 4))
+        self._show = {}
+        for kind, label, on in self._KINDS:
+            self._show[kind] = self._check(side, label, on)
+        self._details = self._check(side, "Сторінка на кожен комутатор", True)
+        row = ttk.Frame(side)
+        row.pack(fill="x", pady=(8, 0))
+        self._many = tk.IntVar(value=4)
+        ttk.Label(side, text="Порт, де стільки MAC і більше, а CDP та LLDP мовчать, вважається "
+                             "невідомим комутатором.", style="CatNote.TLabel", wraplength=215, justify="left").pack(anchor="w")
+        tk.Label(row, text="Комутатор від", bg=_G_BG, fg=_G_FG, font=("Segoe UI", 10)).pack(side="left")
+        sp = tk.Spinbox(row, from_=2, to=99, width=4, textvariable=self._many, command=self._rebuild, bg=_G_IN, fg=_G_FG,
+                        buttonbackground=_G_BTN, insertbackground=_G_FG, relief="flat", font=("Segoe UI", 10))
+        sp.pack(side="left", padx=6)
+        sp.bind("<Return>", lambda _e: self._rebuild())
+        tk.Label(row, text="MAC", bg=_G_BG, fg=_G_FG, font=("Segoe UI", 10)).pack(side="left")
+
+        ttk.Label(side, text="СТОРІНКИ", style="CatHead.TLabel").pack(anchor="w", pady=(16, 4))
+        self._list = tk.Listbox(side, bg=_G_IN, fg=_G_FG, selectbackground="#264f78", selectforeground="#ffffff",
+                                relief="flat", highlightthickness=1, highlightbackground=_G_BORDER, bd=0,
+                                activestyle="none", exportselection=False, font=("Segoe UI", 10), height=8)
+        self._list.pack(fill="both", expand=True)
+        self._list.bind("<<ListboxSelect>>", self._pick)
+        self._notes = tk.StringVar()
+        self._notes_head = ttk.Label(side, text="НА ЩО ЗВЕРНУТИ УВАГУ", style="CatHead.TLabel")
+        self._notes_lbl = tk.Label(side, textvariable=self._notes, bg=_G_BG, fg="#fbbf24", font=("Segoe UI", 9),
+                                   wraplength=220, justify="left", anchor="w")
+        ttk.Button(side, text="Зберегти для Visio…", style="Blue.TButton", cursor="hand2",
+                   command=self._save).pack(side="bottom", fill="x", pady=(12, 0))
+
+        wrap = tk.Frame(outer, bg=_G_BORDER)
+        wrap.pack(side="left", fill="both", expand=True)
+        self._cv = tk.Canvas(wrap, bg="#ffffff", highlightthickness=0, cursor="fleur")
+        self._cv.pack(fill="both", expand=True, padx=1, pady=1)
+        self._cv.bind("<Configure>", lambda _e: self._fit() if self._fitted else self._draw())
+        self._cv.bind("<MouseWheel>", self._wheel)
+        self._cv.bind("<ButtonPress-1>", self._grab)
+        self._cv.bind("<B1-Motion>", self._drag)
+        self._cv.bind("<Double-Button-1>", lambda _e: self._fit())
+        self._rebuild()
+        self.after(50, lambda: App._dark_titlebar(self))
+
+    def _check(self, parent, label, on):
+        var = tk.BooleanVar(value=on)
+        tk.Checkbutton(parent, text=label, variable=var, cursor="hand2", anchor="w", bg=_G_BG, fg=_G_FG, selectcolor=_G_IN,
+                       activebackground=_G_BG, activeforeground="#ffffff", bd=0, highlightthickness=0,
+                       font=("Segoe UI", 10), command=self._rebuild).pack(anchor="w")
+        return var
+
+    def _rebuild(self):
+        """Перебудувати граф і сторінки під вибрані параметри."""
+        try:
+            many = max(2, int(self._many.get()))
+        except (tk.TclError, ValueError):
+            return
+        topo = topology.build(self._devices, many)
+        hide = [k for k, v in self._show.items() if not v.get()]
+        self._pages = topo_draw.make_pages(topo, hide, self._details.get())
+        self._page = min(self._page, len(self._pages) - 1)
+        self._list.delete(0, "end")
+        for p in self._pages:
+            self._list.insert("end", "  " + p.name)
+        self._list.selection_set(self._page)
+        self._notes_head.pack_forget()
+        self._notes_lbl.pack_forget()
+        if topo.notes:
+            self._notes.set("\n\n".join(topo.notes[:4]))
+            self._notes_head.pack(anchor="w", pady=(12, 4))
+            self._notes_lbl.pack(anchor="w", fill="x")
+        self._fit()
+
+    def _pick(self, _event):
+        sel = self._list.curselection()
+        if sel:
+            self._page = sel[0]
+            self._fit()
+
+    # ── перегляд ──────────────────────────────────────────────────────────────
+    def _fit(self):
+        if not self._pages:
+            return
+        p, w, h = self._pages[self._page], max(self._cv.winfo_width(), 50), max(self._cv.winfo_height(), 50)
+        self._scale = min(w / p.w, h / p.h, 130)
+        self._ox, self._oy = (w - p.w * self._scale) / 2, (h - p.h * self._scale) / 2
+        self._fitted = True
+        self._draw()
+
+    def _wheel(self, e):
+        k = 1.2 if e.delta > 0 else 1 / 1.2
+        new = min(400.0, max(8.0, self._scale * k))
+        k = new / self._scale
+        self._ox, self._oy = e.x - (e.x - self._ox) * k, e.y - (e.y - self._oy) * k
+        self._scale, self._fitted = new, False
+        self._draw()
+
+    def _grab(self, e):
+        self._from = (e.x, e.y)
+
+    def _drag(self, e):
+        dx, dy = e.x - self._from[0], e.y - self._from[1]
+        self._from = (e.x, e.y)
+        self._ox, self._oy, self._fitted = self._ox + dx, self._oy + dy, False
+        self._cv.move("all", dx, dy)
+
+    def _draw(self):
+        self._cv.delete("all")
+        if self._pages:
+            draw_page(self._cv, self._pages[self._page], self._scale, self._ox, self._oy)
+
+    # ── збереження ────────────────────────────────────────────────────────────
+    def _save(self):
+        path = filedialog.asksaveasfilename(
+            parent=self, title="Зберегти схему для Visio", initialdir=self._folder or None,
+            initialfile="network_topology.vsdx", defaultextension=".vsdx",
+            filetypes=[("Документ Visio", "*.vsdx")])
+        if not path:
+            return
+        try:
+            write_vsdx(self._pages, path)
+        except PermissionError:
+            messagebox.showerror("Не вдалося зберегти", "Файл зайнятий — мабуть, відкритий у Visio. "
+                                 "Закрийте його там або збережіть під іншою назвою.", parent=self)
+            return
+        except OSError as exc:
+            messagebox.showerror("Не вдалося зберегти", str(exc), parent=self)
+            return
+        if messagebox.askyesno("Схему збережено", f"{path}\n\nВідкрити зараз?", parent=self):
+            try:
+                os.startfile(path)
+            except OSError as exc:
+                messagebox.showerror("Не вдалося відкрити", str(exc), parent=self)
+
+
+def draw_page(cv, page, k: float, ox: float, oy: float):
+    """Намалювати сторінку topo_draw на tk.Canvas: k — пікселів на дюйм, (ox, oy) — зсув."""
+    def pt(points):
+        return [c for x, y in points for c in (ox + x * k, oy + y * k)]
+
+    def text(x, y, s, size, color, bold=False, anchor="w"):
+        px = size / 72 * k
+        if px >= 3.5:
+            cv.create_text(ox + x * k, oy + y * k, text=s, fill=color, anchor=anchor,
+                           font=("Calibri", -round(px), "bold" if bold else "normal"))
+
+    def line(points, style):
+        color, weight, _pattern, dash = topo_draw.WIRE[style]
+        cv.create_line(*pt(points), fill=color, width=max(1, weight / 72 * k), **({"dash": dash} if dash else {}))
+
+    cv.create_rectangle(*pt([(0, 0), (page.w, page.h)]), fill="#ffffff", outline="#d6dbe3")
+    for w in page.wires:
+        line(w.pts, w.style)
+    for b in page.boxes:
+        edge, fill = topo_draw.COLORS[b.kind]
+        cv.create_rectangle(*pt([(b.x, b.y), (b.x + b.w, b.y + b.h)]), fill="#ffffff" if b.ghost else fill, outline=edge,
+                            width=max(1, k / 60), **({"dash": (4, 3)} if b.ghost else {}))
+        if b.align == "center":
+            tw = max([topo_draw.text_w(b.title, topo_draw.TITLE_PT) * 1.08]
+                     + [topo_draw.text_w(x, topo_draw.LINE_PT) for x in b.lines]) + 0.1
+            size = 0.3
+            left = b.x + (b.w - tw - size - 0.04) / 2
+        else:
+            size, left = 0.24, b.x + 0.09
+        top = b.y + (b.h - size) / 2
+        for st in topo_draw.ICONS[b.kind]:
+            if st[0] == "e":
+                _t, x, y, rx, ry = st
+                cv.create_oval(*pt([(left + (x - rx) * size, top + (y - ry) * size),
+                                    (left + (x + rx) * size, top + (y + ry) * size)]), outline=edge)
+            else:
+                cv.create_line(*pt([(left + x * size, top + y * size) for x, y in st[1]]), fill=edge)
+        x = left + size + 0.04
+        y = b.y + b.h / 2 - 0.075 * len(b.lines)
+        text(x, y, b.title, topo_draw.TITLE_PT, "#1A2B4A", True)
+        for n, s in enumerate(b.lines):
+            text(x, y + 0.17 + n * 0.135, s, topo_draw.LINE_PT, "#475569")
+        for c in b.chips:
+            if c.w:
+                cv.create_rectangle(*pt([(c.x, c.y), (c.x + c.w, c.y + c.h)]), fill="#ffffff", outline=edge)
+                text(c.x + c.w / 2, c.y + c.h / 2, c.text, topo_draw.CHIP_PT, "#1E293B", anchor="center")
+    for t in page.texts:
+        text(t.x, t.y + t.size / 72 * 0.7, t.text, t.size, t.color, t.bold)
+    for style, label, x, y in page.legend:
+        line([(x, y), (x + 0.44, y)], style)
+        text(x + 0.52, y, label, 8, "#475569")
 
 
 if __name__ == "__main__":

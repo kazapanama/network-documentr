@@ -1,0 +1,62 @@
+SW-ACC-02#show mac address-table
+          Mac Address Table
+-------------------------------------------
+
+Vlan    Mac Address       Type        Ports
+----    -----------       --------    -----
+ All    0100.0ccc.cccc    STATIC      CPU
+ All    ffff.ffff.ffff    STATIC      CPU
+  10    0020.6b08.baa7    DYNAMIC     Gi1/0/12
+  10    7cd3.0a15.84d8    DYNAMIC     Gi1/0/47
+  10    7cd3.0a4f.a281    DYNAMIC     Gi1/0/47
+  10    7cd3.0a6a.6f0f    DYNAMIC     Gi1/0/3
+  10    7cd3.0ac7.4254    DYNAMIC     Gi1/0/48
+  10    7cd3.0aee.0ca9    DYNAMIC     Gi1/0/47
+  10    906c.ac4c.123b    DYNAMIC     Gi1/0/48
+  10    a4bb.6d23.7328    DYNAMIC     Gi1/0/47
+  10    a4bb.6d25.5404    DYNAMIC     Gi1/0/6
+  10    a4bb.6d7c.cf25    DYNAMIC     Gi1/0/48
+  10    a4bb.6db2.3c6f    DYNAMIC     Gi1/0/4
+  10    a4bb.6dbb.2737    DYNAMIC     Gi1/0/2
+  10    a4bb.6de4.fb44    DYNAMIC     Gi1/0/7
+  10    d8bb.c103.4d66    DYNAMIC     Gi1/0/8
+  10    d8bb.c128.f219    DYNAMIC     Gi1/0/48
+  10    d8bb.c13f.1694    DYNAMIC     Gi1/0/48
+  10    d8bb.c170.f589    DYNAMIC     Gi1/0/48
+  10    d8bb.c18f.86be    DYNAMIC     Gi1/0/1
+  10    d8bb.c1da.2cec    DYNAMIC     Gi1/0/5
+  20    000b.824d.ba41    DYNAMIC     Gi1/0/48
+  20    805e.c09c.b0eb    DYNAMIC     Gi1/0/48
+  20    805e.c0c8.4d8d    DYNAMIC     Gi1/0/48
+  20    906c.ac4c.123b    DYNAMIC     Gi1/0/48
+  30    7cd3.0a2f.8670    DYNAMIC     Gi1/0/24
+  30    7cd3.0af4.941d    DYNAMIC     Gi1/0/24
+  30    906c.ac4c.123b    DYNAMIC     Gi1/0/48
+  30    a4bb.6d40.7201    DYNAMIC     Gi1/0/24
+  30    d8bb.c182.4c1c    DYNAMIC     Gi1/0/24
+  30    d8bb.c199.724c    DYNAMIC     Gi1/0/24
+  40    906c.ac4c.123b    DYNAMIC     Gi1/0/48
+  50    906c.ac4c.123b    DYNAMIC     Gi1/0/48
+  99    906c.ac4c.123b    DYNAMIC     Gi1/0/48
+  99    e81c.ba96.b50a    DYNAMIC     Gi1/0/24
+Total Mac Addresses for this criterion: 35
+SW-ACC-02#show cdp neighbors
+Capability Codes: R - Router, T - Trans Bridge, B - Source Route Bridge
+                  S - Switch, H - Host, I - IGMP, r - Repeater, P - Phone,
+                  D - Remote, C - CVTA, M - Two-port Mac Relay
+
+Device ID        Local Intrfce     Holdtme    Capability  Platform  Port ID
+SW-CORE.corp.local
+                 Gig 1/0/48        151            R S I   C9300-48P Ten 1/1/3
+
+Total cdp entries displayed : 1
+SW-ACC-02#show lldp neighbors
+Capability codes:
+    (R) Router, (B) Bridge, (T) Telephone, (C) DOCSIS Cable Device
+    (W) WLAN Access Point, (P) Repeater, (S) Station, (O) Other
+
+Device ID           Local Intf     Hold-time  Capability      Port ID
+FortiAP-231F        Gi1/0/24       120        B,W             e8:1c:ba:96:b5:0a
+
+Total entries displayed: 1
+SW-ACC-02#
